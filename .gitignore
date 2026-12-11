@@ -1,0 +1,6 @@
+.DS_Store
+node_modules/
+*.mp4
+*.webm
+*.mov
+!samples/*.srt

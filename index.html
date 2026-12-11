@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DracoReel — 本地自動剪片</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header>
+  <h1>🎬 DracoReel</h1>
+  <p>本地優先自動剪片：長影片（360／超廣角／固定機位運動）→ 30 秒／60 秒精華，附腳本與字幕。影片不離開你的電腦。</p>
+</header>
+
+<main>
+<section class="panel" id="loadPanel">
+  <h2>1. 載入影片</h2>
+  <div id="dropZone" tabindex="0">
+    <p>把影片檔拖到這裡，或</p>
+    <label class="btn">選擇影片檔<input id="fileInput" type="file" accept="video/*" hidden></label>
+    <p class="hint">支援瀏覽器可播放的 MP4 / WebM 等格式。超長影片（如 2 小時固定機位網球）也可以，分析會取樣。</p>
+  </div>
+  <div class="row">
+    <input id="urlInput" type="url" placeholder="或貼上允許 CORS 的 MP4/WebM 直連網址">
+    <button id="urlBtn" class="btn secondary">載入網址</button>
+  </div>
+  <p id="ytNote" class="warn" hidden>⚠️ 這是 YouTube 網址：瀏覽器 CORS 與 YouTube 服務條款不允許網頁直接下載影片，本工具也不做 YouTube 下載／爬取。請先用你有權使用的方式取得自己的影片檔，再拖進來載入。</p>
+  <p id="videoInfo" class="hint">尚未載入影片。</p>
+</section>
+
+<section class="panel">
+  <h2>2. 預覽與重新構圖（WebGL）</h2>
+  <div class="stageWrap">
+    <canvas id="glCanvas" width="540" height="960"></canvas>
+    <div id="subtitleOverlay"></div>
+  </div>
+  <video id="video" playsinline crossorigin="anonymous" hidden></video>
+  <div class="row transport">
+    <button id="playBtn" class="btn">▶ 播放／暫停</button>
+    <input id="seekBar" type="range" min="0" max="1000" value="0">
+    <span id="timeLabel">00:00 / 00:00</span>
+  </div>
+  <div class="grid">
+    <label>模式
+      <select id="modeSel">
+        <option value="0">平面裁切（固定機位／一般）</option>
+        <option value="1">360 等距圓柱 → 透視</option>
+        <option value="2">超廣角水平平移裁切</option>
+      </select>
+    </label>
+    <label>輸出比例
+      <select id="aspectSel">
+        <option value="9:16" selected>9:16 直式</option>
+        <option value="16:9">16:9 橫式</option>
+        <option value="1:1">1:1 方形</option>
+        <option value="4:5">4:5</option>
+      </select>
+    </label>
+    <label>縮放 Zoom <span id="zoomVal"></span><input id="zoom" type="range" min="1" max="4" step="0.05" value="1"></label>
+    <label>平移 X <span id="panXVal"></span><input id="panX" type="range" min="-1" max="1" step="0.01" value="0"></label>
+    <label>平移 Y <span id="panYVal"></span><input id="panY" type="range" min="-1" max="1" step="0.01" value="0"></label>
+    <label>Yaw（360）<span id="yawVal"></span><input id="yaw" type="range" min="-180" max="180" step="1" value="0"></label>
+    <label>Pitch（360）<span id="pitchVal"></span><input id="pitch" type="range" min="-85" max="85" step="1" value="0"></label>
+    <label>FOV（360）<span id="fovVal"></span><input id="fov" type="range" min="30" max="120" step="1" value="75"></label>
+  </div>
+  <p class="hint">在預覽畫面上拖曳：360 模式轉動視角；平面／超廣角模式平移裁切框。匯出會燒入同樣的構圖。</p>
+</section>
+
+<section class="panel">
+  <h2>3. 分析與選段</h2>
+  <div class="grid">
+    <label>分析預設
+      <select id="presetSel">
+        <option value="sports" selected>運動／固定機位（rally 偵測）</option>
+        <option value="general">一般（場景＋音量＋字幕語意）</option>
+        <option value="four-square" disabled>Four Square（即將推出，見 docs/PLUGINS.md）</option>
+      </select>
+    </label>
+    <label>目標長度
+      <span class="row tight">
+        <button class="btn secondary preset" data-target="30">30 秒</button>
+        <button class="btn secondary preset" data-target="60">60 秒</button>
+        <input id="targetSec" type="number" min="5" max="1800" value="60"> 秒
+      </span>
+    </label>
+    <label>片段最短（秒）<input id="minLen" type="number" min="2" max="60" value="4"></label>
+    <label>片段最長（秒）<input id="maxLen" type="number" min="4" max="180" value="25"></label>
+  </div>
+  <label class="block">✏️ 剪輯需求 prompt（選填；留空＝純訊號剪輯）
+    <textarea id="intent" rows="2" placeholder="例：只要精彩來回和得分瞬間，caption 寫得熱血一點／找好笑的對話，節奏快一點"></textarea>
+  </label>
+  <p class="hint">離線模式：prompt 關鍵詞會加權片段分數與 caption 用詞。若已設定下方 OpenAI 相容 API，可按「用 API 依 prompt 重排＋寫 caption」（只在你點擊時傳送 prompt＋片段資訊／字幕文字，不傳影片；失敗自動保留離線結果）。</p>
+  <div class="row"><button id="llmRerankBtn" class="btn secondary">用 API 依 prompt 重排＋寫 caption</button><span id="rerankStatus" class="hint"></span></div>
+  <div class="row">
+    <button id="analyzeBtn" class="btn" disabled>開始本地分析</button>
+    <button id="cancelAnalyzeBtn" class="btn secondary" hidden>取消分析</button>
+    <progress id="analyzeProgress" max="1" value="0" hidden></progress>
+    <span id="analyzeStatus" class="hint"></span>
+  </div>
+  <p class="hint">運動預設為啟發式：持續動作＋音訊能量（擊球聲等峰值）視為來回進行中，低活動的撿球／走動死時間會被懲罰；優先選完整 rally 並加前後 1 秒。v0.1 不做球體／姿勢追蹤。</p>
+  <canvas id="timeline" width="960" height="110"></canvas>
+  <p class="hint">分數時間軸：藍色＝每秒亮點分數，綠色＝已選片段。點時間軸可跳到該處預覽。</p>
+  <div id="segmentList"></div>
+  <p id="segmentSummary" class="hint"></p>
+</section>
+
+<section class="panel">
+  <h2>4. Caption／字幕</h2>
+  <div class="row">
+    <label class="btn secondary">匯入字幕 SRT/VTT/TXT<input id="transcriptInput" type="file" accept=".srt,.vtt,.txt" hidden></label>
+    <button id="scriptToCuesBtn" class="btn secondary">用片段 caption 產生字幕（無字幕檔時）</button>
+    <span id="transcriptInfo" class="hint">尚未匯入字幕。運動影片沒有字幕也沒關係，可用片段描述或手動新增。</span>
+  </div>
+  <div class="grid">
+    <label class="check"><input id="burnSubs" type="checkbox" checked> 匯出時燒入字幕</label>
+    <label>字幕字級 <span id="subSizeVal"></span><input id="subSize" type="range" min="18" max="64" step="1" value="34"></label>
+  </div>
+  <h3>新片字幕（已對應剪輯後時間軸，可編輯）</h3>
+  <div id="cueList"></div>
+  <div class="row">
+    <button id="addCueBtn" class="btn secondary">＋ 手動新增字幕</button>
+    <button id="downloadSrtBtn" class="btn secondary">下載字幕 .srt</button>
+  </div>
+  <h3>Caption／片段表（Markdown，可編輯）</h3>
+  <textarea id="scriptText" rows="12" placeholder="分析完成後會自動產生 caption／片段表…"></textarea>
+  <div class="row">
+    <button id="regenScriptBtn" class="btn secondary">重新產生 caption 表</button>
+    <button id="downloadScriptBtn" class="btn secondary">下載 caption 表 .md</button>
+  </div>
+  <details>
+    <summary>選用：OpenAI 相容 API 設定（LLM Harness／prompt 重排／caption 精修／旅遊地點猜測共用；預設關閉，不會自動傳送）</summary>
+    <div class="grid">
+      <label>Endpoint<input id="llmEndpoint" type="url" placeholder="https://api.openai.com/v1/chat/completions"></label>
+      <label>Model<input id="llmModel" type="text" placeholder="gpt-4o-mini"></label>
+      <label>API Key（只存 localStorage）<input id="llmKey" type="password" autocomplete="off"></label>
+    </div>
+    <button id="llmBtn" class="btn secondary">傳送 caption 表文字精修（只傳文字，不傳影片）</button>
+    <span id="llmStatus" class="hint"></span>
+    <h3>LLM Harness：讓 LLM 用工具規劃剪輯（選用）</h3>
+    <p class="hint">LLM 當規劃者、本地工具當手：它讀候選片段／分數／字幕稿，透過工具呼叫選段、寫 caption、調構圖，先產出<b>草稿規劃</b>，你按「套用此規劃」才會改編輯器，也不會自動匯出。只在你點擊時傳送：剪輯需求 prompt＋片段 metadata＋字幕稿節錄（勾選下方才加抽樣畫面）；<b>永不傳送影片檔</b>，API Key 只存 localStorage。先完成上方本地分析才有候選片段可用。</p>
+    <div class="row">
+      <button id="harnessBtn" class="btn">用 LLM Harness 規劃剪輯</button>
+      <label>最大步驟<input id="harnessMaxSteps" type="number" min="1" max="16" value="8" style="width:70px"></label>
+      <span id="harnessStatus" class="hint"></span>
+    </div>
+    <label class="check"><input id="harnessImages" type="checkbox"> 附上抽樣畫面給 vision model（會傳送圖片，可能產生費用）</label>
+    <div id="harnessLog" class="harnessLog" hidden></div>
+    <div id="harnessPlan" hidden>
+      <p id="harnessSummary" class="hint"></p>
+      <div class="row">
+        <button id="harnessApplyBtn" class="btn">套用此規劃</button>
+        <button id="harnessDiscardBtn" class="btn secondary">捨棄</button>
+      </div>
+    </div>
+  </details>
+  <p class="hint">語音轉字幕（Whisper）：v0.1 未內建（模型下載大、瀏覽器相容性不一），請先匯入字幕檔；瀏覽器內 Whisper 列在 roadmap。</p>
+</section>
+
+<section class="panel">
+  <h2>5. 旅遊模式（多支短片 → 行程精華）</h2>
+  <p class="hint">匯入多支旅遊短片，依拍攝時間（MP4 mvhd／檔案時間）與 GPS（若有 ©xyz）分組「停留點」，再依模式組裝精華。誠實提醒：沒有 GPS、也未啟用下方 opt-in 服務時，本工具只能依時間／畫面分組，<b>無法可靠知道地點名稱</b>，停留點名稱請手動編輯。</p>
+  <div class="row">
+    <label class="btn secondary">匯入多支影片<input id="travelInput" type="file" accept="video/*" multiple hidden></label>
+    <label>分組時間間隔（分鐘）<input id="travelGap" type="number" min="5" max="720" value="45"></label>
+    <label>組裝模式
+      <select id="travelMode">
+        <option value="highlights">精華模式（每停留點分析選段）</option>
+        <option value="excerpt">整段摘錄（每停留點一段連續摘錄）</option>
+        <option value="average">平均分配（總長平均分給各停留點）</option>
+      </select>
+    </label>
+  </div>
+  <div id="stopList"></div>
+  <div class="row">
+    <button id="travelBuildBtn" class="btn" disabled>組裝旅遊精華（套用到上方選段／caption）</button>
+    <button id="nominatimBtn" class="btn secondary" disabled>用 GPS 反查地名（OpenStreetMap，點擊才傳送座標）</button>
+    <button id="visionBtn" class="btn secondary" disabled>用 API 猜地點（傳送取樣畫面，點擊才傳送）</button>
+    <span id="travelStatus" class="hint"></span>
+  </div>
+  <details>
+    <summary>實驗性：Diffusion 重新構圖（外部服務，預設停用）</summary>
+    <p class="hint">Diffusion outpainting 會「發明」畫面外像素，無法在瀏覽器即時跑、也有時間一致性問題；只適合用你自己的 GPU 伺服器（如 ComfyUI）離線逐段處理。v0.1 只提供連線檢查，不會假裝處理影片；預設構圖維持真實裁切／WebGL。見 docs/PLUGINS.md。</p>
+    <div class="row">
+      <input id="diffusionEndpoint" type="url" placeholder="http://localhost:8188（你的 ComfyUI／API）" style="flex:1">
+      <button id="diffusionPingBtn" class="btn secondary">檢查外部服務連線</button>
+      <span id="diffusionStatus" class="hint"></span>
+    </div>
+  </details>
+</section>
+
+<section class="panel">
+  <h2>6. 匯出新影片</h2>
+  <p class="hint">匯出為即時播放錄製（60 秒精華約需 60 秒），含重新構圖、燒入字幕與原音訊。瀏覽器支援時輸出 MP4（H.264/AAC），否則自動改 WebM 並提示。</p>
+  <div class="row">
+    <button id="exportBtn" class="btn" disabled>匯出影片</button>
+    <button id="cancelExportBtn" class="btn secondary" hidden>取消匯出</button>
+    <progress id="exportProgress" max="1" value="0" hidden></progress>
+    <span id="exportStatus" class="hint"></span>
+  </div>
+  <p id="downloadWrap"></p>
+</section>
+</main>
+<footer><p>DracoReel v0.1 · MIT · 本地優先：核心功能不需網路、不上傳影片。</p></footer>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
