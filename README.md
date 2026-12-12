@@ -45,7 +45,9 @@ python3 -m http.server 8000
    - **跳舞鎖定人**：瀏覽器內姿態追蹤（MediaPipe PoseLandmarker，首次使用
      需連網下載數 MB 模型，之後快取；影片不離開電腦）鎖定一位舞者
      （可先把預覽拖到舞者入鏡處，按「👆 選擇要鎖的人」點選畫面上的編號框
-     或人物縮圖指定要鎖誰；未指定時依最大／最靠近中心／最左／最右策略
+     或人物縮圖指定要鎖誰；多人偵測用 full 模型＋重疊分塊裁切合併去重，
+     若目標沒被框到（例如右邊第二個），直接點他即可手動指定位置；
+     未指定時依最大／最靠近中心／最左／最右策略
      自動抓人。指定後從點選時間點往前、往後以最近鄰追蹤同一人、不跳人；
      以位置判斷、非臉部辨識），
      依動作能量＋肢體幅度＋音訊節拍選段，鏡頭以平滑跟隨（死區＋速度上限、
@@ -136,7 +138,9 @@ docs/PLUGINS.md     Plugin 介面、diffusion 說明、Four Square 規格
 - **Diffusion 構圖不內建**：會發明像素、太重、時間一致性差；只提供外部
   GPU 服務（如 ComfyUI）連線檢查的 adapter 入口，見 docs/PLUGINS.md。
 - **運動偵測是啟發式**：不追蹤球；固定機位、動作與擊球聲明顯時效果最好。
-- **跳舞鎖定**：姿態模型首次需連網下載（數 MB）；只鎖一人，全身入鏡最好，
+- **跳舞鎖定**：姿態模型首次需連網下載（數 MB）；只鎖一人，全身入鏡最好。
+  多人偵測已強化（full 模型、最多 8 人、較低信心門檻、較大畫面、重疊
+  分塊偵測合併），但密集站位／遮擋仍可能漏框；此時可直接點目標手動指定。
   自己選人是位置 seed、非臉部辨識，長時間遮擋／快速旋轉／多人交叉仍可能
   短暫失去或（罕見）換人；跟隨構圖以裁切為主，
   舞者太靠近畫面邊緣時 pan 會到上限、無法完全置中。
@@ -210,7 +214,10 @@ fails due to ES-module CORS — use a local server or Pages.
      cached; video never leaves your machine) locks onto one dancer.
      Scrub to a moment where the dancers are visible and tap
      "👆 選擇要鎖的人" to pick exactly who to lock (numbered boxes on the
-     full frame + person thumbnails); tracking then runs both forward and
+     full frame + person thumbnails). Group detection uses the full model
+     plus overlapping tile crops merged/de-duplicated; if your dancer is not
+     boxed (e.g. second from right), tap them directly for a manual seed.
+     Tracking then runs both forward and
      backward from the pick moment. Without a pick it acquires by strategy
      (largest/center/leftmost/rightmost). Either way nearest-neighbor
      persistence keeps the lock from jumping between dancers; identity is
@@ -292,7 +299,10 @@ optional LLM harness loop in `js/harness.js`, dance person-lock logic in
 - **Sports detection is heuristic** (no ball tracking); works best with a
   fixed camera and clear motion/ball-hit audio.
 - **Dance lock** needs a one-time model download; single person, full body
-  in frame works best; the person pick is a position seed, not face
+  in frame works best. Multi-person detection is strengthened (full model,
+  up to 8 poses, lower thresholds, larger frames, overlapping tiles), but
+  dense formations/occlusion can still miss someone — tap them manually then.
+  The person pick is a position seed, not face
   recognition, so long occlusion/fast spins/crossing dancers may briefly
   lose (rarely switch) the lock; near frame edges pan saturates.
 - **Travel place names** need GPS or an opt-in service.

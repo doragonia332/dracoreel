@@ -4,7 +4,9 @@ import {
   generateScript, describeSportsSegment, normalize, groupStops, allocateDurations,
 } from './core.js';
 import { getAnalyzer, getReframer, listAnalyzers } from './plugins.js';
-import { followParamsAt, trackAt, cropWindow, describeDanceSegment, poseMetrics } from './dance.js';
+import {
+  followParamsAt, trackAt, cropWindow, describeDanceSegment, poseMetrics, makeManualSeed,
+} from './dance.js';
 import { samplePoseTrack, detectPosesAtCurrentFrame } from './pose.js';
 import { readMp4Metadata } from './mp4meta.js';
 import { runHarness } from './harness.js';
@@ -39,8 +41,8 @@ const state = {
   previewEnd: null, audioCtx: null, streamDest: null, cuesManual: false,
   loadedFile: null, travelClips: [], stops: [], sourceUrls: new Map(),
   followTrack: null, poseSamples: null,
-  danceSeed: null, // user-picked person {t, cx, cy, bboxW, bboxH} or null
-  picker: null,    // {t, people: [metrics...], selectedIndex} at pick moment
+  danceSeed: null, // picked/manual seed {t, cx, cy, bboxW, bboxH, manual?} or null
+  picker: null,    // {t, people, selectedIndex, manualPoint} at pick moment
 };
 
 function params() {
@@ -441,7 +443,7 @@ syncDanceOptions();
 // fit-to-stage (not the reframed crop), so numbered boxes are simply the
 // normalized bbox coordinates — correct under any aspect/crop/360 setting.
 // The overlay + thumbnails are DOM only and never enter the export canvas.
-const PICK_HINT = '先把預覽拖到舞者清楚入鏡的時間點，再按「選擇要鎖的人」，點選畫面上的人物。未選擇時依上方鎖定策略自動抓人。';
+const PICK_HINT = '先把預覽拖到舞者清楚入鏡的時間點，再按「選擇要鎖的人」，點選畫面上的人物；沒被框到？直接點他。未選擇時依上方鎖定策略自動抓人。';
 function clearPersonPicker() {
   state.danceSeed = null;
   state.picker = null;
@@ -478,7 +480,10 @@ function renderPickerPeople() {
     box.style.height = `${clamp(m.bboxH, 0.03, 1) * 100}%`;
     box.innerHTML = `<span>人物 ${i + 1}</span>`;
     box.setAttribute('aria-label', `選擇人物 ${i + 1}（${positionHint(m.cx)}）`);
-    box.addEventListener('click', () => selectPickedPerson(i));
+    box.addEventListener('click', (e) => {
+      e.stopPropagation(); // detected-person tap must not become a manual point
+      selectPickedPerson(i);
+    });
     boxes.appendChild(box);
 
     const thumb = document.createElement('button');
@@ -488,16 +493,20 @@ function renderPickerPeople() {
     thumb.addEventListener('click', () => selectPickedPerson(i));
     thumbs.appendChild(thumb);
   });
+  if (picker.manualPoint) {
+    const marker = document.createElement('div');
+    marker.className = 'pickerManualMarker';
+    marker.style.left = `${picker.manualPoint.cx * 100}%`;
+    marker.style.top = `${picker.manualPoint.cy * 100}%`;
+    marker.style.width = `${clamp(state.danceSeed?.bboxW || 0.18, 0.03, 1) * 100}%`;
+    marker.style.height = `${clamp(state.danceSeed?.bboxH || 0.55, 0.03, 1) * 100}%`;
+    marker.innerHTML = '<span>手動指定</span>';
+    boxes.appendChild(marker);
+  }
 }
-async function selectPickedPerson(i) {
-  const picker = state.picker;
-  if (!picker?.people[i]) return;
-  picker.selectedIndex = i;
-  const m = picker.people[i];
-  state.danceSeed = { t: picker.t, cx: m.cx, cy: m.cy, bboxW: m.bboxW, bboxH: m.bboxH };
+async function applyDanceSeed(base) {
   renderPickerPeople();
   $('clearSeedBtn').hidden = false;
-  const base = `已選擇人物 ${i + 1}（${formatTime(picker.t)} 處）`;
   if (state.poseSamples && $('presetSel').value === 'dance') {
     // Analysis already ran: re-lock from cached samples, no re-detection.
     $('pickStatus').textContent = `${base}，用已快取的姿態取樣重新鎖定中…`;
@@ -511,6 +520,35 @@ async function selectPickedPerson(i) {
     $('pickStatus').textContent = `${base}。按「開始本地分析」後會鎖定此人，並從這個時間點往前、往後追蹤。`;
   }
 }
+async function selectPickedPerson(i) {
+  const picker = state.picker;
+  if (!picker?.people[i]) return;
+  picker.selectedIndex = i;
+  picker.manualPoint = null;
+  const m = picker.people[i];
+  state.danceSeed = { t: picker.t, cx: m.cx, cy: m.cy, bboxW: m.bboxW, bboxH: m.bboxH };
+  await applyDanceSeed(`已選擇人物 ${i + 1}（${formatTime(picker.t)} 處）`);
+}
+async function selectManualPoint(cx, cy) {
+  const picker = state.picker;
+  if (!picker) return;
+  picker.selectedIndex = -1;
+  picker.manualPoint = { cx, cy };
+  state.danceSeed = makeManualSeed({ t: picker.t, cx, cy, people: picker.people });
+  await applyDanceSeed(
+    `已手動指定鎖定位置（${formatTime(picker.t)} 處），分析時會追蹤最接近此位置的人`);
+}
+// Manual fallback: tapping anywhere else on the fit-to-frame picker sets a
+// seed point, even when the detector missed that dancer entirely (the
+// reported group-dance case: only one person boxed, target second-from-right).
+$('pickerBoxes').addEventListener('click', (e) => {
+  if (!state.picker) return;
+  const rect = $('pickerBoxes').getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const cx = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+  const cy = clamp((e.clientY - rect.top) / rect.height, 0, 1);
+  selectManualPoint(cx, cy);
+});
 $('pickPersonBtn').addEventListener('click', async () => {
   const status = (m) => { $('pickStatus').textContent = m; };
   if (!state.duration || !video.videoWidth) {
@@ -528,31 +566,36 @@ $('pickPersonBtn').addEventListener('click', async () => {
     });
     // Number people left-to-right so boxes/thumbnails read naturally.
     const people = poses.map(poseMetrics).filter(Boolean).sort((a, b) => a.cx - b.cx);
-    if (!people.length) {
-      state.picker = null;
-      $('personPicker').hidden = true;
-      $('pickerBoxes').innerHTML = ''; $('personThumbs').innerHTML = '';
-      status(`這個時間點（${formatTime(t)}）沒有偵測到人。請把預覽拖到舞者全身清楚入鏡的時間點再試，或直接用上方鎖定策略分析。`);
-      return;
-    }
+    // Even with 0/1 detections, keep the full frame open: the user can tap
+    // the missed dancer directly to create a manual seed.
     const pickerCanvas = $('pickerFrame');
     pickerCanvas.width = frame.width; pickerCanvas.height = frame.height;
     pickerCanvas.getContext('2d').drawImage(frame, 0, 0);
     // Keep the previous selection highlighted if re-picking at the same moment.
     const prevSeed = state.danceSeed;
-    state.picker = { t, people, frame, selectedIndex: -1 };
+    state.picker = { t, people, frame, selectedIndex: -1, manualPoint: null };
     if (prevSeed && Math.abs(prevSeed.t - t) <= 0.35) {
-      let best = -1, bestDist = Infinity;
-      people.forEach((m, i) => {
-        const d = Math.hypot(m.cx - prevSeed.cx, m.cy - prevSeed.cy);
-        if (d < bestDist) { bestDist = d; best = i; }
-      });
-      if (best >= 0 && bestDist <= 0.25) state.picker.selectedIndex = best;
+      if (prevSeed.manual) {
+        state.picker.manualPoint = { cx: prevSeed.cx, cy: prevSeed.cy };
+      } else {
+        let best = -1, bestDist = Infinity;
+        people.forEach((m, i) => {
+          const d = Math.hypot(m.cx - prevSeed.cx, m.cy - prevSeed.cy);
+          if (d < bestDist) { bestDist = d; best = i; }
+        });
+        if (best >= 0 && bestDist <= 0.25) state.picker.selectedIndex = best;
+      }
     }
     renderPickerPeople();
     $('personPicker').hidden = false;
     document.querySelector('.stageWrap').scrollIntoView({ behavior: 'smooth', block: 'center' });
-    status(`在 ${formatTime(t)} 偵測到 ${people.length} 人，請點選要鎖定的人（畫面上的框或下方縮圖）。`);
+    if (!people.length) {
+      status(`在 ${formatTime(t)} 找到 0 人。沒被框到？直接點他（點畫面上要鎖的人），或換一個舞者全身清楚入鏡的時間點再試。`);
+    } else if (people.length === 1) {
+      status(`在 ${formatTime(t)} 找到 1 人。請點選要鎖定的人；沒被框到？直接點他（例如右邊第二個），或換個時間點再偵測。`);
+    } else {
+      status(`在 ${formatTime(t)} 找到 ${people.length} 人，請點選要鎖定的人（畫面上的編號框或下方縮圖）；沒被框到？直接點他。`);
+    }
   } catch (e) {
     // Model load / detection failure: strategy-based analysis still works.
     status(`${e.message} 你仍可直接按「開始本地分析」，用上方鎖定策略自動抓人。`);

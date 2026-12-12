@@ -4,6 +4,7 @@ import {
   poseMetrics, motionBetween, choosePerson, buildLockedTrack, lockTrack, danceScores,
   smoothFollowTrack, trackAt, followParamsAt, panForCenter, cropWindow,
   zoomForPerson, poseSamplePlan, analyzeDanceSamples, describeDanceSegment,
+  POSE_TILES, mapTileLandmarks, mergePoseDetections, bboxIoU, makeManualSeed,
 } from '../js/dance.js';
 
 // Synthetic 33-point pose: center (cx,cy), height h, limbs swing with `phase`.
@@ -232,4 +233,68 @@ test('seed: applied seed is noted; clearing the seed restores strategy', () => {
   assert.equal(cleared.seedInfo.applied, false);
   assert.doesNotMatch(cleared.note, /你選擇的人物|未找到對應人物/);
   assert.ok(cleared.lockedTrack[40].cx < 0.3, 'back to the big dancer');
+});
+
+test('tile mapping: right/center tile landmarks map to full-frame coords', () => {
+  const right = POSE_TILES.find((t) => t.id === 'right');
+  const mappedRight = poseMetrics(mapTileLandmarks(makePose(0.5, 0.5, 0.7), right));
+  assert.ok(Math.abs(mappedRight.cx - 0.7) < 0.02, `cx=${mappedRight.cx}`); // 0.4 + 0.5*0.6
+  assert.ok(Math.abs(mappedRight.cy - poseMetrics(makePose(0.5, 0.5, 0.7)).cy) < 0.02,
+    'full-height tile leaves y unchanged');
+  assert.ok(mappedRight.bboxW < poseMetrics(makePose(0.5, 0.5, 0.7)).bboxW,
+    'tile bbox width scales by tile width');
+
+  const center = POSE_TILES.find((t) => t.id === 'center');
+  const mappedCenter = poseMetrics(mapTileLandmarks(makePose(0.25, 0.5, 0.7), center));
+  assert.ok(Math.abs(mappedCenter.cx - 0.35) < 0.02, `cx=${mappedCenter.cx}`); // 0.2 + 0.25*0.6
+});
+
+test('mergePoseDetections: full+tile duplicate collapses, distinct people kept', () => {
+  const personA = makePose(0.25, 0.5, 0.65);
+  // Same dancer found again in a tile: slightly offset, lower visibility.
+  const personADupe = makePose(0.29, 0.52, 0.65)
+    .map((p) => ({ ...p, visibility: 0.55 }));
+  const personB = makePose(0.62, 0.5, 0.65); // second from right in a group
+  const personC = makePose(0.86, 0.5, 0.65);
+  assert.ok(bboxIoU(poseMetrics(personA), poseMetrics(personADupe)) > 0.5);
+  const merged = mergePoseDetections([[personA, personC], [personADupe, personB]]);
+  assert.equal(merged.length, 3);
+  const centers = merged.map((pose) => poseMetrics(pose).cx);
+  assert.ok(centers[0] < centers[1] && centers[1] < centers[2], 'left-to-right');
+  assert.ok(Math.abs(centers[0] - 0.25) < 0.03, 'higher-visibility copy kept');
+  assert.ok(Math.abs(centers[1] - 0.62) < 0.03, 'tile-only dancer retained');
+  // Flat arrays are accepted too.
+  assert.equal(mergePoseDetections([personA, personB]).length, 2);
+});
+
+test('manual seed: defaults, borrowed bbox, locks nearest person in samples', () => {
+  assert.deepEqual(
+    makeManualSeed({ t: 3, cx: 0.68, cy: 0.45, people: [] }),
+    { t: 3, cx: 0.68, cy: 0.45, bboxW: 0.18, bboxH: 0.55, manual: true },
+  );
+  const borrowed = makeManualSeed({
+    t: 3, cx: 0.68, cy: 0.45,
+    people: [{ bboxW: 0.2, bboxH: 0.6 }, { bboxW: 0.24, bboxH: 0.7 }],
+  });
+  assert.ok(Math.abs(borrowed.bboxW - 0.22) < 1e-9);
+  assert.ok(Math.abs(borrowed.bboxH - 0.65) < 1e-9);
+
+  // Group of four; picker only boxed one, user taps second-from-right (0.62).
+  // The tap is on the upper body, 0.30 above the detector center: outside
+  // the normal 0.25 seed gate, inside the wider manual gate.
+  const samples = [];
+  for (let i = 0; i <= 20; i++) {
+    const t = i * 0.25;
+    samples.push({ t, poses: [0.14, 0.38, 0.62, 0.86].map((cx) =>
+      makePose(cx + Math.sin(i / 3) * 0.01, 0.5, 0.65, i)) });
+  }
+  const seed = makeManualSeed({ t: 2, cx: 0.62, cy: 0.2, people: [{ bboxW: 0.3, bboxH: 0.65 }] });
+  const track = lockTrack(samples, { strategy: 'largest', seed });
+  assert.equal(track.seedInfo.applied, true);
+  assert.ok(track.every((e) => e.detected && Math.abs(e.cx - 0.62) < 0.05),
+    'manual seed follows second-from-right, before and after the tap');
+  const { note } = analyzeDanceSamples(samples, {
+    duration: 5, target: 3, strategy: 'largest', seed,
+  });
+  assert.match(note, /手動指定的位置/);
 });

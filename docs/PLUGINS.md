@@ -68,18 +68,23 @@ registerAnalyzer({
 內建 `dance` analyzer 是「回傳 track」的完整範例，分三層：
 
 - `js/pose.js`（瀏覽器專用）：懶載入 MediaPipe Tasks Vision
-  PoseLandmarker（CDN bundle＋WASM＋lite 模型，釘版 0.10.14），
-  **只在使用者選跳舞模式並按分析時**才下載（數 MB，之後快取）；
+  PoseLandmarker（CDN bundle＋WASM＋full 模型、lite fallback，釘版 0.10.14），
+  **只在使用者選跳舞模式並按分析／選人時**才下載（數 MB，之後快取）；
   依影片長度自適應取樣（≤3 分鐘 4fps、更長 2fps、上限約 1200 個取樣），
-  `numPoses: 4`，GPU delegate 失敗自動退 CPU；載入失敗丟出明確錯誤，
-  app 會 fallback 到一般模式。影片畫面不離開裝置。
+  `numPoses: 8`、偵測/存在信心門檻 0.3，GPU delegate 失敗自動退 CPU。
+  多人強化：picker 用 1280px 全圖＋左/右/中重疊分塊偵測；分析取樣用
+  960px 全圖，找不到至少 2 人時才加左右分塊。分塊 landmarks 映射回
+  全圖座標後以中心距離／bbox IoU 合併去重（`mergePoseDetections`）。
+  載入失敗丟出明確錯誤，app 會 fallback 到一般模式。影片畫面不離開裝置。
 - `js/dance.js`（純邏輯，Node 可測）：landmarks → 中心/bbox/肢體幅度、
   加權動作能量（手腕/腳踝/頭權重高）、鎖定策略（最大/中心/最左/最右）＋
   最近鄰保持（不跳到另一位舞者，失去 >2 秒才重新抓人）、每秒舞段評分。
   `lockTrack(samples, {strategy, seed})` 另支援使用者指定人物：
-  `seed = {t, cx, cy, bboxW, bboxH}`（picker 在某時間點點選的人），
-  在最接近 `seed.t` 的取樣中錨定離 seed 中心最近、且在 gate（預設 0.25）
-  內的人，再往前＋往後雙向追蹤；gate 內無人時 fallback 到策略抓人並在
+  `seed = {t, cx, cy, bboxW, bboxH, manual?}`（picker 點選的偵測人物，
+  或偵測漏框時直接點目標產生的手動位置 seed），
+  在最接近 `seed.t` 的取樣中錨定離 seed 中心最近、且在 gate 內的人
+  （一般 seed 預設 0.25，手動 seed 放寬到 0.35），
+  再往前＋往後雙向追蹤；gate 內無人時 fallback 到策略抓人並在
   `seedInfo`／分析 note 標明。身分判斷純靠位置、非臉部辨識。
   （動作＋幅度＋音訊節拍＋語意，未偵測秒數懲罰）、跟隨關鍵幀平滑
   （EMA＋死區＋pan/zoom 速度上限、間隙插值、依 bbox 高度自動 zoom）。
@@ -89,8 +94,9 @@ registerAnalyzer({
   姿態取樣結果由 app 快取，改目標長度/鎖定策略/平滑度、或分析後才選人，
   都會即時重算、不重跑偵測。選人 UI（app 層）：暫停預覽 →
   `detectPosesAtCurrentFrame`（`js/pose.js`）偵測目前畫面 → 在完整來源畫面
-  （fit-to-frame，不受裁切/比例影響）上疊編號框＋人物縮圖，點選產生 seed；
-  框與縮圖都是 DOM overlay，不燒入匯出。
+  （fit-to-frame，不受裁切/比例影響）上疊編號框＋人物縮圖並顯示找到人數；
+  點框/縮圖產生偵測 seed，點畫面其他位置（沒被框到的人）產生手動 seed
+  與十字標記；框、縮圖與標記都是 DOM overlay，不燒入匯出。
 
 誠實邊界：只鎖一人；全身入鏡、光線足夠時最好；遮擋、快速旋轉、多人交叉
 可能短暫失去追蹤，指定人物是位置 seed 而非臉部辨識，長時間遮擋仍可能換人；

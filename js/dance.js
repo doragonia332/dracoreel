@@ -56,6 +56,102 @@ export function poseMetrics(landmarks = []) {
   };
 }
 
+/**
+ * Detection tiles in full-frame normalized coordinates. Group-dance frames
+ * often contain several small people; overlapping crops make each dancer
+ * larger to the pose model. The picker runs every tile, while analysis
+ * sampling only adds the two halves when the full frame finds <2 people.
+ */
+export const POSE_TILES = Object.freeze([
+  Object.freeze({ id: 'full', x0: 0, x1: 1, y0: 0, y1: 1 }),
+  Object.freeze({ id: 'left', x0: 0, x1: 0.6, y0: 0, y1: 1 }),
+  Object.freeze({ id: 'right', x0: 0.4, x1: 1, y0: 0, y1: 1 }),
+  Object.freeze({ id: 'center', x0: 0.2, x1: 0.8, y0: 0, y1: 1 }),
+]);
+
+/** Map landmarks detected inside a tile back to full-frame coordinates. */
+export function mapTileLandmarks(landmarks = [], tile = POSE_TILES[0]) {
+  const x0 = tile?.x0 ?? 0, x1 = tile?.x1 ?? 1;
+  const y0 = tile?.y0 ?? 0, y1 = tile?.y1 ?? 1;
+  return landmarks.map((p) => ({
+    ...p,
+    x: x0 + p.x * (x1 - x0),
+    y: y0 + p.y * (y1 - y0),
+  }));
+}
+
+/** Intersection-over-union for pose metric bboxes. */
+export function bboxIoU(a, b) {
+  if (!a || !b) return 0;
+  const x0 = Math.max(a.minX, b.minX), x1 = Math.min(a.maxX, b.maxX);
+  const y0 = Math.max(a.minY, b.minY), y1 = Math.min(a.maxY, b.maxY);
+  const intersection = Math.max(0, x1 - x0) * Math.max(0, y1 - y0);
+  const areaA = Math.max(0, a.maxX - a.minX) * Math.max(0, a.maxY - a.minY);
+  const areaB = Math.max(0, b.maxX - b.minX) * Math.max(0, b.maxY - b.minY);
+  const union = areaA + areaB - intersection;
+  return union > 0 ? intersection / union : 0;
+}
+
+function poseQuality(landmarks = []) {
+  const pts = landmarks.filter((p) => p && isFinite(p.x) && isFinite(p.y));
+  if (!pts.length) return 0;
+  const visibility = pts.reduce((sum, p) => sum + clamp(p.visibility ?? 0.5, 0, 1), 0) / pts.length;
+  const visibleRatio = pts.filter(visible).length / Math.max(1, landmarks.length);
+  return visibility * 0.75 + visibleRatio * 0.25;
+}
+
+/**
+ * Merge poses from full-frame + tiled detection and remove duplicates.
+ * Accepts either a flat pose array or an array of pose arrays. Two poses are
+ * duplicates when their centers are <=0.06 apart OR bbox IoU >0.5; the
+ * higher-visibility copy wins. Returned left-to-right for picker numbering.
+ */
+export function mergePoseDetections(poseGroups = [], { centerGate = 0.06, iouGate = 0.5 } = {}) {
+  const flat = [];
+  for (const item of poseGroups || []) {
+    if (!Array.isArray(item)) continue;
+    // A pose is an array of landmark objects; a group is an array of poses.
+    if (item.length && Array.isArray(item[0])) flat.push(...item);
+    else if (item.length) flat.push(item);
+  }
+  const candidates = flat
+    .map((landmarks) => ({ landmarks, metrics: poseMetrics(landmarks), quality: poseQuality(landmarks) }))
+    .filter((c) => c.metrics)
+    .sort((a, b) => b.quality - a.quality);
+  const kept = [];
+  for (const candidate of candidates) {
+    const duplicate = kept.some(({ metrics }) =>
+      Math.hypot(candidate.metrics.cx - metrics.cx, candidate.metrics.cy - metrics.cy) <= centerGate ||
+      bboxIoU(candidate.metrics, metrics) > iouGate);
+    if (!duplicate) kept.push(candidate);
+  }
+  return kept
+    .sort((a, b) => a.metrics.cx - b.metrics.cx)
+    .map((c) => c.landmarks);
+}
+
+const median = (values, fallback) => {
+  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!sorted.length) return fallback;
+  const midI = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[midI] : (sorted[midI - 1] + sorted[midI]) / 2;
+};
+
+/**
+ * Seed for a person the detector missed: the user tapped their position.
+ * Bbox size is borrowed from detected people in that frame when available.
+ */
+export function makeManualSeed({ t = 0, cx = 0.5, cy = 0.5, people = [] } = {}) {
+  return {
+    t,
+    cx: clamp(cx, 0, 1),
+    cy: clamp(cy, 0, 1),
+    bboxW: clamp(median(people.map((p) => p?.bboxW), 0.18), 0.03, 1),
+    bboxH: clamp(median(people.map((p) => p?.bboxH), 0.55), 0.05, 1),
+    manual: true,
+  };
+}
+
 /** Weighted mean landmark velocity (normalized units / second) + vertical bounce. */
 export function motionBetween(prevLandmarks = [], landmarks = [], dt = 0.25) {
   if (!prevLandmarks.length || !landmarks.length || dt <= 0) return { motion: 0, bounce: 0 };
@@ -127,8 +223,9 @@ const entryFromMetrics = (t, m, motion = 0, bounce = 0) => ({
  * also carries `.seedInfo` describing how a user-picked seed was resolved.
  *
  * Without `seed`: acquire by strategy at the first sample, track forward.
- * With `seed` ({t, cx, cy, bboxW?, bboxH?} — the person the user tapped in
- * the picker): anchor on the pose nearest the seed center in the sample
+ * With `seed` ({t, cx, cy, bboxW?, bboxH?, manual?} — a detected person or
+ * a manually tapped position from the picker): anchor on the pose nearest
+ * the seed center in the sample
  * closest to seed.t (within `seedGate`), then track BOTH forward and
  * backward from the anchor with the usual nearest-neighbor persistence /
  * re-acquire rules, so footage before the pick moment follows the same
@@ -185,7 +282,10 @@ export function buildLockedTrack(samples = [], { strategy = 'largest', seed = nu
     const d = Math.hypot(m.cx - seed.cx, m.cy - seed.cy);
     if (d < bestDist) { bestDist = d; best = i; }
   });
-  const applied = best >= 0 && bestDist <= seedGate;
+  // A manual tap is a torso/position estimate, not a detector center, so
+  // allow a somewhat wider anchor gate while still choosing the nearest pose.
+  const effectiveSeedGate = seed.manual ? Math.max(seedGate, 0.35) : seedGate;
+  const applied = best >= 0 && bestDist <= effectiveSeedGate;
   if (!applied) best = choosePerson(metrics, { strategy });
   const anchor = best >= 0 ? entryFromMetrics(samples[anchorIdx].t, metrics[best])
     : missedEntry(samples[anchorIdx].t);
@@ -405,7 +505,9 @@ export function analyzeDanceSamples(samples = [], {
   const detectedRatio = track.length ? track.filter((e) => e.detected).length / track.length : 0;
   const seedNote = !seed ? ''
     : seedInfo?.applied
-      ? `已依你選擇的人物（${fmtClock(seed.t)} 處）鎖定，該時間點前後都追蹤同一人。`
+      ? seed.manual
+        ? `已依你手動指定的位置（${fmtClock(seed.t)} 處）鎖定最接近的人，該時間點前後都追蹤同一人。`
+        : `已依你選擇的人物（${fmtClock(seed.t)} 處）鎖定，該時間點前後都追蹤同一人。`
       : `選擇位置（${fmtClock(seed.t)} 處）附近未找到對應人物，已改用鎖定策略重新抓人。`;
   return {
     scores, segments, track: keyframes, lockedTrack: track, seedInfo,

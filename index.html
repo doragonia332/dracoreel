@@ -40,7 +40,7 @@
         <canvas id="pickerFrame"></canvas>
         <div id="pickerBoxes"></div>
       </div>
-      <p class="pickerHint">👆 點選要鎖定的人（或點下方縮圖）</p>
+      <p class="pickerHint">👆 點選要鎖定的人（或點下方縮圖）；沒被框到？直接點他</p>
     </div>
     <div id="subtitleOverlay"></div>
   </div>
@@ -112,7 +112,7 @@
     <div class="row">
       <button id="pickPersonBtn" class="btn secondary">👆 選擇要鎖的人</button>
       <button id="clearSeedBtn" class="btn secondary" hidden>清除選擇</button>
-      <span id="pickStatus" class="hint">先把預覽拖到舞者清楚入鏡的時間點，再按「選擇要鎖的人」，點選畫面上的人物。未選擇時依上方鎖定策略自動抓人。</span>
+      <span id="pickStatus" class="hint">先把預覽拖到舞者清楚入鏡的時間點，再按「選擇要鎖的人」，點選畫面上的人物；沒被框到？直接點他。未選擇時依上方鎖定策略自動抓人。</span>
     </div>
     <div id="personThumbs" class="personThumbs"></div>
     <p class="hint">💃 跳舞鎖定：用瀏覽器內姿態追蹤（MediaPipe）鎖定一位舞者，依動作能量／幅度／音訊節拍選段，鏡頭平滑跟隨。首次使用需連網下載姿態模型（數 MB，之後快取），影片不離開你的電腦。自己選人時，會從你點選的時間點往前、往後追蹤同一人（以位置判斷、非臉部辨識；長時間遮擋或多人交叉仍可能換人）。限制：只鎖一人；全身入鏡效果最好，遮擋／快速旋轉可能短暫失去追蹤，失去超過 2 秒會依鎖定策略重新抓人。</p>
