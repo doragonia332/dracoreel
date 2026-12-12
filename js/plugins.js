@@ -79,6 +79,9 @@ registerAnalyzer({
       duration: ctx.duration, target: ctx.target, minLen: ctx.minLen, maxLen: ctx.maxLen,
       audio: ctx.audio, semantic: ctx.semantic,
       strategy: ctx.options?.lockStrategy || 'largest',
+      // User-picked person seed {t, cx, cy, bboxW, bboxH} (person picker);
+      // null = acquire by strategy. See dance.buildLockedTrack.
+      seed: ctx.options?.seed || null,
       smoothing: ctx.options?.smoothing ?? 0.6,
       canvasAspect: ctx.options?.canvasAspect, videoAspect: ctx.options?.videoAspect,
     });

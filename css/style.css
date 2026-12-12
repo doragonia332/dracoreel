@@ -24,6 +24,23 @@ label.block{margin:10px 0}label.check{flex-direction:row;align-items:center;colo
 #lockOverlay{position:absolute;border:2px dashed var(--green);border-radius:10px;pointer-events:none;transform:translate(-50%,-50%)}
 #lockOverlay span{position:absolute;top:-22px;left:0;background:rgba(0,0,0,.65);color:var(--green);font-size:12px;font-weight:700;padding:1px 7px;border-radius:6px;white-space:nowrap}
 #danceOptions{border:1px solid var(--line);border-radius:10px;padding:4px 14px;margin:10px 0;background:#14161e}
+/* Person picker overlay: full source frame fit into the stage, boxes in
+   source-normalized coordinates (correct regardless of crop/aspect). */
+#personPicker{position:absolute;inset:0;background:rgba(0,0,0,.55);display:flex;flex-direction:column;align-items:center;justify-content:flex-start;z-index:3}
+#personPicker[hidden]{display:none}
+#pickerFrameWrap{position:relative;width:100%;flex:none}
+#pickerFrame{width:100%;display:block}
+#pickerBoxes{position:absolute;inset:0}
+.pickerBox{position:absolute;background:rgba(77,163,255,.12);border:2px solid var(--accent);border-radius:8px;cursor:pointer;padding:0;min-width:34px;min-height:44px}
+.pickerBox span{position:absolute;top:-24px;left:-2px;background:var(--accent);color:#06121f;font-size:13px;font-weight:800;padding:1px 8px;border-radius:6px;white-space:nowrap}
+.pickerBox.selected{border-color:var(--green);background:rgba(62,207,142,.18);box-shadow:0 0 0 2px rgba(62,207,142,.5)}
+.pickerBox.selected span{background:var(--green)}
+.pickerHint{margin:8px 0;color:#fff;font-weight:700;text-shadow:0 1px 4px #000;font-size:14px}
+.personThumbs{display:flex;gap:10px;flex-wrap:wrap;margin:6px 0}
+.personThumbs:empty{display:none}
+.personThumb{display:flex;flex-direction:column;align-items:center;gap:4px;background:#12131a;border:2px solid var(--line);border-radius:10px;padding:6px;cursor:pointer;color:var(--text);font-size:13px;font-weight:700}
+.personThumb img{width:72px;height:96px;object-fit:cover;border-radius:6px;background:#000}
+.personThumb.selected{border-color:var(--green);box-shadow:0 0 0 2px rgba(62,207,142,.5)}
 .transport input[type=range]{flex:1}
 #timeline{width:100%;background:#12131a;border:1px solid var(--line);border-radius:10px;cursor:pointer}
 .seg,.cue{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#14161e;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:6px 0;font-size:13px}

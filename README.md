@@ -44,7 +44,10 @@ python3 -m http.server 8000
    - **一般預設**：畫面＋音量＋字幕語意綜合亮點選段。
    - **跳舞鎖定人**：瀏覽器內姿態追蹤（MediaPipe PoseLandmarker，首次使用
      需連網下載數 MB 模型，之後快取；影片不離開電腦）鎖定一位舞者
-     （最大／最靠近中心／最左／最右，鎖定後以最近鄰保持同一人、不跳人），
+     （可先把預覽拖到舞者入鏡處，按「👆 選擇要鎖的人」點選畫面上的編號框
+     或人物縮圖指定要鎖誰；未指定時依最大／最靠近中心／最左／最右策略
+     自動抓人。指定後從點選時間點往前、往後以最近鄰追蹤同一人、不跳人；
+     以位置判斷、非臉部辨識），
      依動作能量＋肢體幅度＋音訊節拍選段，鏡頭以平滑跟隨（死區＋速度上限、
      可調平滑度）自動 pan/zoom 讓舞者保持在畫面中，預覽有鎖定框（不燒入
      匯出），匯出同樣跟隨；360 模式改以 yaw/pitch 跟隨。手動拖曳構圖會
@@ -134,7 +137,8 @@ docs/PLUGINS.md     Plugin 介面、diffusion 說明、Four Square 規格
   GPU 服務（如 ComfyUI）連線檢查的 adapter 入口，見 docs/PLUGINS.md。
 - **運動偵測是啟發式**：不追蹤球；固定機位、動作與擊球聲明顯時效果最好。
 - **跳舞鎖定**：姿態模型首次需連網下載（數 MB）；只鎖一人，全身入鏡最好，
-  遮擋／快速旋轉／多人交叉可能短暫失去或（罕見）換人；跟隨構圖以裁切為主，
+  自己選人是位置 seed、非臉部辨識，長時間遮擋／快速旋轉／多人交叉仍可能
+  短暫失去或（罕見）換人；跟隨構圖以裁切為主，
   舞者太靠近畫面邊緣時 pan 會到上限、無法完全置中。
 - **旅遊地點**：無 GPS 時無法自動知道地名（見上）。
 - **LLM Harness**：LLM 只看 metadata／字幕節錄／（勾選時）抽樣畫面，
@@ -150,7 +154,7 @@ UI 上都有標示傳送內容。Harness 永不傳送影片檔；抽樣畫面預
 
 - 瀏覽器內 Whisper（transformers.js，實驗性、明確標示）自動產生字幕
 - Four Square 分析器（pose tracking＋事件模型，規格見 docs/PLUGINS.md）
-- 球體追蹤強化運動偵測；跳舞鎖定支援多人切換／指定舞者
+- 球體追蹤強化運動偵測；跳舞鎖定支援多人切換（指定舞者已支援）
 - ffmpeg.wasm 離線匯出（非即時、可精確裁切與轉檔）
 - Diffusion 外部服務完整流程（送段→取回→接回時間軸）
 - MP4 `loci` GPS 解析、旅遊地圖內嵌顯示
@@ -203,9 +207,14 @@ fails due to ES-module CORS — use a local server or Pages.
    - **General preset:** combined visual + audio + semantic highlight scores.
    - **Dance person-lock:** in-browser pose tracking (MediaPipe
      PoseLandmarker; first use downloads a few-MB model from CDN, then
-     cached; video never leaves your machine) locks onto one dancer
-     (largest/center/leftmost/rightmost, then nearest-neighbor persistence so
-     it doesn't jump between dancers), scores segments by motion energy +
+     cached; video never leaves your machine) locks onto one dancer.
+     Scrub to a moment where the dancers are visible and tap
+     "👆 選擇要鎖的人" to pick exactly who to lock (numbered boxes on the
+     full frame + person thumbnails); tracking then runs both forward and
+     backward from the pick moment. Without a pick it acquires by strategy
+     (largest/center/leftmost/rightmost). Either way nearest-neighbor
+     persistence keeps the lock from jumping between dancers; identity is
+     position-based, not face recognition. Scores segments by motion energy +
      limb extent + audio beat, and smoothly follows with auto pan/zoom
      (dead-zone + speed clamp, adjustable smoothing; yaw/pitch in 360 mode).
      A lock box shows in preview only (never burned into export); export
@@ -283,7 +292,8 @@ optional LLM harness loop in `js/harness.js`, dance person-lock logic in
 - **Sports detection is heuristic** (no ball tracking); works best with a
   fixed camera and clear motion/ball-hit audio.
 - **Dance lock** needs a one-time model download; single person, full body
-  in frame works best; occlusion/fast spins/crossing dancers may briefly
+  in frame works best; the person pick is a position seed, not face
+  recognition, so long occlusion/fast spins/crossing dancers may briefly
   lose (rarely switch) the lock; near frame edges pan saturates.
 - **Travel place names** need GPS or an opt-in service.
 
@@ -296,7 +306,7 @@ what is sent.
 ## Roadmap
 
 In-browser Whisper (experimental), Four Square analyzer (spec in
-docs/PLUGINS.md), ball tracking, multi-dancer switching, ffmpeg.wasm offline export, full
+docs/PLUGINS.md), ball tracking, multi-dancer switching (picking a dancer is supported), ffmpeg.wasm offline export, full
 diffusion external-service flow, MP4 `loci` GPS, embedded travel map.
 
 ## License

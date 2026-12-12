@@ -110,44 +110,102 @@ export function choosePerson(metricsList = [], {
   return best;
 }
 
+const missedEntry = (t) => ({
+  t, detected: false, cx: null, cy: null, bboxW: null, bboxH: null,
+  extent: 0, motion: 0, bounce: 0,
+});
+const entryFromMetrics = (t, m, motion = 0, bounce = 0) => ({
+  t, detected: true, cx: m.cx, cy: m.cy,
+  bboxW: m.bboxW, bboxH: m.bboxH, extent: m.extent, motion, bounce,
+  landmarks: m.landmarks,
+});
+
 /**
  * Turn raw pose samples into a locked-person track.
  * Returns [{t, detected, cx, cy, bboxW, bboxH, extent, motion, bounce}]
- * (cx/cy etc. null when not detected at that sample).
+ * (cx/cy etc. null when not detected at that sample). The returned array
+ * also carries `.seedInfo` describing how a user-picked seed was resolved.
+ *
+ * Without `seed`: acquire by strategy at the first sample, track forward.
+ * With `seed` ({t, cx, cy, bboxW?, bboxH?} — the person the user tapped in
+ * the picker): anchor on the pose nearest the seed center in the sample
+ * closest to seed.t (within `seedGate`), then track BOTH forward and
+ * backward from the anchor with the usual nearest-neighbor persistence /
+ * re-acquire rules, so footage before the pick moment follows the same
+ * person. If no pose is within the gate at the anchor sample, fall back to
+ * acquiring by strategy there (seedInfo.fallback = true). Identity is
+ * position-based only — no face/appearance recognition.
  */
-export function buildLockedTrack(samples = [], { strategy = 'largest' } = {}) {
-  const out = [];
-  let prev = null; // last locked entry (with landmarks)
-  let lastSeenT = -Infinity;
-  for (const sample of samples) {
-    const metrics = (sample.poses || []).map(poseMetrics).filter(Boolean);
-    const idx = choosePerson(metrics, {
-      strategy,
-      prevCenter: prev ? { cx: prev.cx, cy: prev.cy } : null,
-      lostFor: sample.t - lastSeenT,
-    });
-    if (idx < 0) {
-      out.push({ t: sample.t, detected: false, cx: null, cy: null, bboxW: null, bboxH: null, extent: 0, motion: 0, bounce: 0 });
-      continue;
+export function buildLockedTrack(samples = [], { strategy = 'largest', seed = null, seedGate = 0.25 } = {}) {
+  const out = new Array(samples.length);
+  const metricsAt = samples.map((s) => (s.poses || []).map(poseMetrics).filter(Boolean));
+
+  // Walk sample indices in the given order, maintaining lock state.
+  // `anchor` (optional) is a pre-locked entry at indices[0] to start from.
+  const walk = (indices, anchor = null) => {
+    let prev = anchor; // last locked entry (with landmarks)
+    let lastSeenT = anchor ? anchor.t : -Infinity;
+    for (const i of indices) {
+      if (anchor && i === indices[0]) { out[i] = anchor; continue; }
+      const sample = samples[i];
+      const idx = choosePerson(metricsAt[i], {
+        strategy,
+        prevCenter: prev ? { cx: prev.cx, cy: prev.cy } : null,
+        lostFor: Math.abs(sample.t - lastSeenT),
+      });
+      if (idx < 0) { out[i] = missedEntry(sample.t); continue; }
+      const m = metricsAt[i][idx];
+      const dt = prev ? Math.max(0.05, Math.abs(sample.t - prev.t)) : 0.25;
+      // Motion only counts when it is plausibly the same person continuing.
+      const samePerson = prev && Math.abs(sample.t - lastSeenT) <= 2 &&
+        Math.hypot(m.cx - prev.cx, m.cy - prev.cy) <= 0.4;
+      const { motion, bounce } = samePerson
+        ? motionBetween(prev.landmarks, m.landmarks, dt) : { motion: 0, bounce: 0 };
+      const entry = entryFromMetrics(sample.t, m, motion, bounce);
+      out[i] = entry;
+      prev = entry;
+      lastSeenT = sample.t;
     }
-    const m = metrics[idx];
-    const dt = prev ? Math.max(0.05, sample.t - prev.t) : 0.25;
-    // Motion only counts when it is plausibly the same person continuing.
-    const samePerson = prev && sample.t - lastSeenT <= 2 &&
-      Math.hypot(m.cx - prev.cx, m.cy - prev.cy) <= 0.4;
-    const { motion, bounce } = samePerson
-      ? motionBetween(prev.landmarks, m.landmarks, dt) : { motion: 0, bounce: 0 };
-    const entry = {
-      t: sample.t, detected: true, cx: m.cx, cy: m.cy,
-      bboxW: m.bboxW, bboxH: m.bboxH, extent: m.extent, motion, bounce,
-      landmarks: m.landmarks,
-    };
-    out.push(entry);
-    prev = entry;
-    lastSeenT = sample.t;
+  };
+
+  if (!seed || !samples.length) {
+    walk(samples.map((_, i) => i));
+    out.seedInfo = { applied: false, fallback: false, seed: seed || null };
+    return out;
   }
+
+  // Anchor: sample nearest the pick moment, pose nearest the picked center.
+  let anchorIdx = 0;
+  samples.forEach((s, i) => {
+    if (Math.abs(s.t - seed.t) < Math.abs(samples[anchorIdx].t - seed.t)) anchorIdx = i;
+  });
+  const metrics = metricsAt[anchorIdx];
+  let best = -1, bestDist = Infinity;
+  metrics.forEach((m, i) => {
+    const d = Math.hypot(m.cx - seed.cx, m.cy - seed.cy);
+    if (d < bestDist) { bestDist = d; best = i; }
+  });
+  const applied = best >= 0 && bestDist <= seedGate;
+  if (!applied) best = choosePerson(metrics, { strategy });
+  const anchor = best >= 0 ? entryFromMetrics(samples[anchorIdx].t, metrics[best])
+    : missedEntry(samples[anchorIdx].t);
+  const forward = [], backward = [];
+  for (let i = anchorIdx; i < samples.length; i++) forward.push(i);
+  for (let i = anchorIdx; i >= 0; i--) backward.push(i);
+  // With no anchor person (empty anchor sample), both walks acquire by
+  // strategy as soon as someone appears in that direction.
+  walk(forward, anchor.detected ? anchor : null);
+  walk(backward, anchor.detected ? anchor : null);
+  if (!anchor.detected) out[anchorIdx] = anchor;
+  out.seedInfo = {
+    applied, fallback: !applied, seed,
+    anchorT: samples[anchorIdx].t, anchorDist: bestDist === Infinity ? null : bestDist,
+  };
   return out;
 }
+
+/** Alias matching the picker terminology: lock a track, optionally from a seed. */
+export const lockTrack = buildLockedTrack;
 
 /** Per-second dance scores: motion + extent + audio peaks + semantic, penalizing no-detection. */
 export function danceScores(track = [], durationSec, { audio = [], semantic = [] } = {}) {
@@ -321,13 +379,19 @@ export function describeDanceSegment(seg = {}) {
   return `${level}${spread}，鏡頭鎖定跟隨${lost}`;
 }
 
+const fmtClock = (t) => {
+  const s = Math.max(0, Math.round(t || 0));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+};
+
 /** Full dance analysis from raw pose samples -> scores/segments/track/note. */
 export function analyzeDanceSamples(samples = [], {
   duration, target = 60, minLen = 4, maxLen = 25,
-  audio = [], semantic = [], strategy = 'largest', smoothing = 0.6,
+  audio = [], semantic = [], strategy = 'largest', seed = null, smoothing = 0.6,
   canvasAspect = 9 / 16, videoAspect = 16 / 9,
 } = {}) {
-  const track = buildLockedTrack(samples, { strategy });
+  const track = buildLockedTrack(samples, { strategy, seed });
+  const seedInfo = track.seedInfo;
   const scores = danceScores(track, duration, { audio, semantic });
   const segments = selectSegments(scores, { target, minLen, maxLen, mergeGap: 2 });
   for (const seg of segments) {
@@ -339,11 +403,15 @@ export function analyzeDanceSamples(samples = [], {
   }
   const keyframes = smoothFollowTrack(track, { smoothing, canvasAspect, videoAspect });
   const detectedRatio = track.length ? track.filter((e) => e.detected).length / track.length : 0;
+  const seedNote = !seed ? ''
+    : seedInfo?.applied
+      ? `已依你選擇的人物（${fmtClock(seed.t)} 處）鎖定，該時間點前後都追蹤同一人。`
+      : `選擇位置（${fmtClock(seed.t)} 處）附近未找到對應人物，已改用鎖定策略重新抓人。`;
   return {
-    scores, segments, track: keyframes, lockedTrack: track,
-    note: detectedRatio > 0
+    scores, segments, track: keyframes, lockedTrack: track, seedInfo,
+    note: (detectedRatio > 0
       ? `姿態追蹤完成：${Math.round(detectedRatio * 100)}% 取樣鎖定到人，選了 ${segments.length} 段，鏡頭將跟隨鎖定者。`
-      : '姿態追蹤未偵測到人：請確認全身入鏡、光線足夠，或改用一般／運動模式。',
+      : '姿態追蹤未偵測到人：請確認全身入鏡、光線足夠，或改用一般／運動模式。') + seedNote,
     detectedRatio,
   };
 }

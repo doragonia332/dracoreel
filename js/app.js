@@ -4,8 +4,8 @@ import {
   generateScript, describeSportsSegment, normalize, groupStops, allocateDurations,
 } from './core.js';
 import { getAnalyzer, getReframer, listAnalyzers } from './plugins.js';
-import { followParamsAt, trackAt, cropWindow, describeDanceSegment } from './dance.js';
-import { samplePoseTrack } from './pose.js';
+import { followParamsAt, trackAt, cropWindow, describeDanceSegment, poseMetrics } from './dance.js';
+import { samplePoseTrack, detectPosesAtCurrentFrame } from './pose.js';
 import { readMp4Metadata } from './mp4meta.js';
 import { runHarness } from './harness.js';
 import { Reframer } from './webgl.js';
@@ -39,6 +39,8 @@ const state = {
   previewEnd: null, audioCtx: null, streamDest: null, cuesManual: false,
   loadedFile: null, travelClips: [], stops: [], sourceUrls: new Map(),
   followTrack: null, poseSamples: null,
+  danceSeed: null, // user-picked person {t, cx, cy, bboxW, bboxH} or null
+  picker: null,    // {t, people: [metrics...], selectedIndex} at pick moment
 };
 
 function params() {
@@ -62,6 +64,8 @@ function effectiveParams() {
 /** Preview-only locked-person box (DOM overlay; never drawn into export canvas). */
 function updateLockOverlay(p) {
   const overlay = $('lockOverlay');
+  // The person picker overlay takes over the stage at the pick moment.
+  if (!$('personPicker').hidden) { overlay.hidden = true; return; }
   const k = state.followTrack?.length ? trackAt(state.followTrack, video.currentTime) : null;
   if (!k) { overlay.hidden = true; return; }
   overlay.hidden = false;
@@ -116,6 +120,7 @@ function loadSource(src, label) {
   $('videoInfo').textContent = `載入中：${label} …`;
   state.segments = []; state.scores = [];
   state.followTrack = null; state.poseSamples = null;
+  clearPersonPicker(); // a picked person belongs to the previous video
   renderSegments(); drawTimeline();
 }
 function loadFile(file) {
@@ -187,6 +192,11 @@ function currentSubtitle() {
   return state.sourceCues.find((c) => video.currentTime >= c.start && video.currentTime <= c.end)?.text || '';
 }
 function renderLoop() {
+  // Picker boxes show only while paused at (near) the pick moment; during
+  // playback/analysis/export the normal follow overlay takes over.
+  const picker = state.picker;
+  $('personPicker').hidden = !(picker && video.paused && !state.analyzing && !state.exporting &&
+    Math.abs(video.currentTime - picker.t) <= 0.35);
   const p = effectiveParams();
   try {
     const plugin = getReframer(['flat-crop','equirect-360','ultrawide-pan'][p.mode]);
@@ -379,6 +389,7 @@ async function rescoreAndSelect(regenScript = false, opts = {}) {
     video,
     options: {
       lockStrategy: $('lockStrategy')?.value || 'largest',
+      seed: state.danceSeed,
       smoothing: (+($('followSmooth')?.value ?? 60)) / 100,
       canvasAspect: canvasAspect(), videoAspect: videoAspect(),
     },
@@ -424,6 +435,139 @@ $('presetSel').addEventListener('change', () => {
 $('followSmooth').addEventListener('input', syncLabels);
 $('intent').addEventListener('change', () => rescoreAndSelect(true).catch(() => {}));
 syncDanceOptions();
+
+// ---------- dance person picker: choose who to lock, up front ----------
+// Mapping approach: the picker shows the captured FULL source frame
+// fit-to-stage (not the reframed crop), so numbered boxes are simply the
+// normalized bbox coordinates — correct under any aspect/crop/360 setting.
+// The overlay + thumbnails are DOM only and never enter the export canvas.
+const PICK_HINT = '先把預覽拖到舞者清楚入鏡的時間點，再按「選擇要鎖的人」，點選畫面上的人物。未選擇時依上方鎖定策略自動抓人。';
+function clearPersonPicker() {
+  state.danceSeed = null;
+  state.picker = null;
+  $('personPicker').hidden = true;
+  $('pickerBoxes').innerHTML = '';
+  $('personThumbs').innerHTML = '';
+  $('clearSeedBtn').hidden = true;
+  $('pickStatus').textContent = PICK_HINT;
+}
+function positionHint(cx) { return cx < 0.38 ? '左' : cx > 0.62 ? '右' : '中'; }
+function personThumbnail(frame, m) {
+  const padX = m.bboxW * 0.18, padY = m.bboxH * 0.08;
+  const x0 = clamp(m.minX - padX, 0, 1), x1 = clamp(m.maxX + padX, 0, 1);
+  const y0 = clamp(m.minY - padY, 0, 1), y1 = clamp(m.maxY + padY, 0, 1);
+  const c = document.createElement('canvas');
+  c.width = 144; c.height = 192;
+  c.getContext('2d').drawImage(frame,
+    x0 * frame.width, y0 * frame.height,
+    Math.max(2, (x1 - x0) * frame.width), Math.max(2, (y1 - y0) * frame.height),
+    0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.8);
+}
+function renderPickerPeople() {
+  const picker = state.picker;
+  const boxes = $('pickerBoxes'), thumbs = $('personThumbs');
+  boxes.innerHTML = ''; thumbs.innerHTML = '';
+  picker.people.forEach((m, i) => {
+    const selected = picker.selectedIndex === i;
+    const box = document.createElement('button');
+    box.className = 'pickerBox' + (selected ? ' selected' : '');
+    box.style.left = `${clamp(m.minX, 0, 1) * 100}%`;
+    box.style.top = `${clamp(m.minY, 0, 1) * 100}%`;
+    box.style.width = `${clamp(m.bboxW, 0.03, 1) * 100}%`;
+    box.style.height = `${clamp(m.bboxH, 0.03, 1) * 100}%`;
+    box.innerHTML = `<span>人物 ${i + 1}</span>`;
+    box.setAttribute('aria-label', `選擇人物 ${i + 1}（${positionHint(m.cx)}）`);
+    box.addEventListener('click', () => selectPickedPerson(i));
+    boxes.appendChild(box);
+
+    const thumb = document.createElement('button');
+    thumb.className = 'personThumb' + (selected ? ' selected' : '');
+    thumb.innerHTML = `<img alt=""><span>人物 ${i + 1} · ${positionHint(m.cx)}</span>`;
+    thumb.querySelector('img').src = personThumbnail(picker.frame, m);
+    thumb.addEventListener('click', () => selectPickedPerson(i));
+    thumbs.appendChild(thumb);
+  });
+}
+async function selectPickedPerson(i) {
+  const picker = state.picker;
+  if (!picker?.people[i]) return;
+  picker.selectedIndex = i;
+  const m = picker.people[i];
+  state.danceSeed = { t: picker.t, cx: m.cx, cy: m.cy, bboxW: m.bboxW, bboxH: m.bboxH };
+  renderPickerPeople();
+  $('clearSeedBtn').hidden = false;
+  const base = `已選擇人物 ${i + 1}（${formatTime(picker.t)} 處）`;
+  if (state.poseSamples && $('presetSel').value === 'dance') {
+    // Analysis already ran: re-lock from cached samples, no re-detection.
+    $('pickStatus').textContent = `${base}，用已快取的姿態取樣重新鎖定中…`;
+    try {
+      await rescoreAndSelect(true);
+      $('pickStatus').textContent = `${base}，已重新鎖定並更新選段／跟隨（不需重跑偵測）。`;
+    } catch (e) {
+      $('pickStatus').textContent = `${base}，但重新鎖定失敗：${e.message}`;
+    }
+  } else {
+    $('pickStatus').textContent = `${base}。按「開始本地分析」後會鎖定此人，並從這個時間點往前、往後追蹤。`;
+  }
+}
+$('pickPersonBtn').addEventListener('click', async () => {
+  const status = (m) => { $('pickStatus').textContent = m; };
+  if (!state.duration || !video.videoWidth) {
+    status('請先載入影片，把預覽拖到舞者清楚入鏡的時間點，再選擇要鎖的人。');
+    return;
+  }
+  if (state.analyzing || state.exporting) { status('分析／匯出進行中，完成後再選人。'); return; }
+  video.pause();
+  state.previewEnd = null;
+  $('pickPersonBtn').disabled = true;
+  status('偵測目前畫面的人物中…');
+  try {
+    const { t, poses, frame } = await detectPosesAtCurrentFrame(video, {
+      onProgress: (_p, m) => status(m),
+    });
+    // Number people left-to-right so boxes/thumbnails read naturally.
+    const people = poses.map(poseMetrics).filter(Boolean).sort((a, b) => a.cx - b.cx);
+    if (!people.length) {
+      state.picker = null;
+      $('personPicker').hidden = true;
+      $('pickerBoxes').innerHTML = ''; $('personThumbs').innerHTML = '';
+      status(`這個時間點（${formatTime(t)}）沒有偵測到人。請把預覽拖到舞者全身清楚入鏡的時間點再試，或直接用上方鎖定策略分析。`);
+      return;
+    }
+    const pickerCanvas = $('pickerFrame');
+    pickerCanvas.width = frame.width; pickerCanvas.height = frame.height;
+    pickerCanvas.getContext('2d').drawImage(frame, 0, 0);
+    // Keep the previous selection highlighted if re-picking at the same moment.
+    const prevSeed = state.danceSeed;
+    state.picker = { t, people, frame, selectedIndex: -1 };
+    if (prevSeed && Math.abs(prevSeed.t - t) <= 0.35) {
+      let best = -1, bestDist = Infinity;
+      people.forEach((m, i) => {
+        const d = Math.hypot(m.cx - prevSeed.cx, m.cy - prevSeed.cy);
+        if (d < bestDist) { bestDist = d; best = i; }
+      });
+      if (best >= 0 && bestDist <= 0.25) state.picker.selectedIndex = best;
+    }
+    renderPickerPeople();
+    $('personPicker').hidden = false;
+    document.querySelector('.stageWrap').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    status(`在 ${formatTime(t)} 偵測到 ${people.length} 人，請點選要鎖定的人（畫面上的框或下方縮圖）。`);
+  } catch (e) {
+    // Model load / detection failure: strategy-based analysis still works.
+    status(`${e.message} 你仍可直接按「開始本地分析」，用上方鎖定策略自動抓人。`);
+  } finally {
+    $('pickPersonBtn').disabled = false;
+  }
+});
+$('clearSeedBtn').addEventListener('click', async () => {
+  const hadCache = !!state.poseSamples;
+  clearPersonPicker();
+  $('pickStatus').textContent = '已清除選擇，改用上方鎖定策略自動抓人。';
+  if (hadCache && $('presetSel').value === 'dance') {
+    try { await rescoreAndSelect(true); } catch { /* status already explains */ }
+  }
+});
 
 function defaultCaption(seg) {
   const cue = state.sourceCues.find((c) => c.end > seg.start && c.start < seg.end);

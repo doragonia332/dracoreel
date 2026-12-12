@@ -69,6 +69,34 @@ function seekVideo(video, t, duration) {
 }
 
 /**
+ * Detect poses on the video's CURRENT frame (person picker).
+ * Caller pauses first; the video is not seeked. Returns
+ * {t, poses: [landmarks, ...], frame} where frame is the downscaled canvas
+ * the detection ran on (for cropping person thumbnails; landmarks are
+ * normalized, so they map onto it directly).
+ */
+export async function detectPosesAtCurrentFrame(video, { onProgress } = {}) {
+  if (!video?.videoWidth || video.readyState < 2)
+    throw new Error('影片尚未載入完成，無法偵測人物。請先載入影片並拖到舞者清楚入鏡的時間點。');
+  const landmarker = await loadPoseLandmarker(onProgress);
+  const scale = Math.min(1, 640 / video.videoWidth);
+  const frame = document.createElement('canvas');
+  frame.width = Math.max(2, Math.round(video.videoWidth * scale));
+  frame.height = Math.max(2, Math.round(video.videoHeight * scale));
+  frame.getContext('2d', { willReadFrequently: true })
+    .drawImage(video, 0, 0, frame.width, frame.height);
+  let poses = [];
+  try {
+    const result = landmarker.detect(frame);
+    poses = (result?.landmarks || []).map((pose) =>
+      pose.map((p) => ({ x: p.x, y: p.y, visibility: p.visibility })));
+  } catch (e) {
+    throw new Error(`人物偵測失敗：${e.message}。可換個時間點重試，或直接用鎖定策略分析。`);
+  }
+  return { t: video.currentTime, poses, frame };
+}
+
+/**
  * Seek through the video sampling poses.
  * Returns [{t, poses: [landmarks, ...]}] with plain {x,y,visibility} points.
  * Caller is responsible for pausing first and restoring playback position.

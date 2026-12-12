@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  poseMetrics, motionBetween, choosePerson, buildLockedTrack, danceScores,
+  poseMetrics, motionBetween, choosePerson, buildLockedTrack, lockTrack, danceScores,
   smoothFollowTrack, trackAt, followParamsAt, panForCenter, cropWindow,
   zoomForPerson, poseSamplePlan, analyzeDanceSamples, describeDanceSegment,
 } from '../js/dance.js';
@@ -146,4 +146,90 @@ test('poseSamplePlan: adaptive fps with sample cap', () => {
   assert.equal(poseSamplePlan(600).fps, 2);
   const long = poseSamplePlan(7200);
   assert.ok(long.samples <= 1200 && long.fps < 2);
+});
+
+// Two dancers crossing: small one walks left->right, big one right->left.
+// They cross around t=5s. Strategy 'largest' would lock the big dancer.
+function crossingSamples() {
+  const samples = [];
+  for (let i = 0; i <= 40; i++) { // 10s at 4fps
+    const t = i * 0.25, f = i / 40;
+    samples.push({ t, poses: [
+      makePose(0.2 + 0.6 * f, 0.5, 0.55, i),       // small, ends on the right
+      makePose(0.8 - 0.6 * f, 0.5, 0.9, i * 2),    // big, ends on the left
+    ] });
+  }
+  return samples;
+}
+
+test('seed: picks the non-largest person and tracks them through the crossing', () => {
+  const samples = crossingSamples();
+  // At t=1 the small dancer is at cx=0.26; user taps them there.
+  const track = lockTrack(samples, {
+    strategy: 'largest',
+    seed: { t: 1, cx: 0.26, cy: 0.5, bboxW: 0.4, bboxH: 0.55 },
+  });
+  assert.equal(track.seedInfo.applied, true);
+  assert.equal(track.seedInfo.fallback, false);
+  assert.ok(track.every((e) => e.detected));
+  // Ends on the right with the small dancer, not the big one (now left).
+  assert.ok(track[40].cx > 0.7, `end cx=${track[40].cx}`);
+  assert.ok(Math.abs(track[40].bboxH - 0.55) < 0.05, 'still the small dancer');
+  // Sanity: without a seed, 'largest' locks the big dancer instead.
+  const byStrategy = buildLockedTrack(samples, { strategy: 'largest' });
+  assert.ok(byStrategy[40].cx < 0.3 && byStrategy[40].bboxH > 0.8);
+});
+
+test('seed: backward tracking before the pick moment follows the same person', () => {
+  const samples = crossingSamples();
+  // Pick the small dancer late, at t=9 (cx=0.74, already crossed).
+  const track = lockTrack(samples, {
+    strategy: 'largest',
+    seed: { t: 9, cx: 0.74, cy: 0.5, bboxW: 0.4, bboxH: 0.55 },
+  });
+  assert.equal(track.seedInfo.applied, true);
+  // Before the pick: at t=0 the small dancer was on the left (cx=0.2),
+  // even though the big dancer was nearer the seed's right-side position.
+  assert.ok(track[0].detected && track[0].cx < 0.3, `start cx=${track[0].cx}`);
+  assert.ok(Math.abs(track[0].bboxH - 0.55) < 0.05, 'same small dancer at t=0');
+  assert.ok(track[40].cx > 0.7);
+});
+
+test('seed: no pose within gate falls back to strategy and says so', () => {
+  const samples = crossingSamples();
+  // Seed in an empty corner: nobody near (0.5, 0.05) at t=1.
+  const track = lockTrack(samples, {
+    strategy: 'largest',
+    seed: { t: 1, cx: 0.5, cy: 0.05, bboxW: 0.2, bboxH: 0.3 },
+  });
+  assert.equal(track.seedInfo.applied, false);
+  assert.equal(track.seedInfo.fallback, true);
+  // Fell back to the big dancer (strategy), tracked both directions.
+  assert.ok(track[40].cx < 0.3 && track[40].bboxH > 0.8);
+  assert.ok(track[0].detected && track[0].cx > 0.7);
+  // analyzeDanceSamples surfaces the fallback in the note.
+  const { note, seedInfo } = analyzeDanceSamples(samples, {
+    duration: 10, target: 5, strategy: 'largest',
+    seed: { t: 1, cx: 0.5, cy: 0.05 },
+  });
+  assert.equal(seedInfo.fallback, true);
+  assert.match(note, /未找到對應人物，已改用鎖定策略/);
+});
+
+test('seed: applied seed is noted; clearing the seed restores strategy', () => {
+  const samples = crossingSamples();
+  const seed = { t: 1, cx: 0.26, cy: 0.5, bboxW: 0.4, bboxH: 0.55 };
+  const withSeed = analyzeDanceSamples(samples, {
+    duration: 10, target: 5, strategy: 'largest', seed,
+  });
+  assert.equal(withSeed.seedInfo.applied, true);
+  assert.match(withSeed.note, /已依你選擇的人物（00:01 處）鎖定/);
+  assert.ok(withSeed.lockedTrack[40].cx > 0.7);
+  // Cleared seed (null) = plain strategy behavior again.
+  const cleared = analyzeDanceSamples(samples, {
+    duration: 10, target: 5, strategy: 'largest', seed: null,
+  });
+  assert.equal(cleared.seedInfo.applied, false);
+  assert.doesNotMatch(cleared.note, /你選擇的人物|未找到對應人物/);
+  assert.ok(cleared.lockedTrack[40].cx < 0.3, 'back to the big dancer');
 });
