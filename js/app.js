@@ -5,7 +5,7 @@ import {
 } from './core.js';
 import { getAnalyzer, getReframer, listAnalyzers } from './plugins.js';
 import {
-  followParamsAt, trackAt, cropWindow, describeDanceSegment, poseMetrics, makeManualSeed,
+  followParamsAt, trackAt, cropWindow, describeDanceSegment, poseMetrics, makeManualSeed, previewTapToSource,
 } from './dance.js';
 import { samplePoseTrack, detectPosesAtCurrentFrame } from './pose.js';
 import { readMp4Metadata } from './mp4meta.js';
@@ -43,6 +43,7 @@ const state = {
   followTrack: null, poseSamples: null,
   danceSeed: null, // picked/manual seed {t, cx, cy, bboxW, bboxH, manual?} or null
   picker: null,    // {t, people, selectedIndex, manualPoint} at pick moment
+  pickerVisible: false, // stays open while paused until play/analyze/export/close
 };
 
 function params() {
@@ -162,12 +163,21 @@ $('seekBar').addEventListener('input', () => {
   if (state.duration) video.currentTime = ($('seekBar').value / 1000) * state.duration;
 });
 let dragging = null;
-glCanvas.addEventListener('pointerdown', (e) => { dragging = { x: e.clientX, y: e.clientY }; glCanvas.setPointerCapture(e.pointerId); });
+glCanvas.addEventListener('pointerdown', (e) => {
+  dragging = { startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY,
+    at: performance.now(), active: false };
+  try { glCanvas.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+});
 glCanvas.addEventListener('pointermove', (e) => {
   if (!dragging) return;
+  // A tap (for dance person-picking) must not nudge the framing: only start
+  // reframing once the pointer has clearly moved, then apply the full delta.
+  if (!dragging.active &&
+      Math.hypot(e.clientX - dragging.startX, e.clientY - dragging.startY) < 7) return;
+  dragging.active = true;
   if (followActive()) $('followLock').checked = false; // manual drag overrides follow
   const dx = (e.clientX - dragging.x) / glCanvas.clientWidth, dy = (e.clientY - dragging.y) / glCanvas.clientHeight;
-  dragging = { x: e.clientX, y: e.clientY };
+  dragging.x = e.clientX; dragging.y = e.clientY;
   if (+$('modeSel').value === 1) {
     $('yaw').value = clamp(+$('yaw').value - dx * 180, -180, 180);
     $('pitch').value = clamp(+$('pitch').value + dy * 120, -85, 85);
@@ -177,7 +187,14 @@ glCanvas.addEventListener('pointermove', (e) => {
   }
   syncLabels();
 });
-glCanvas.addEventListener('pointerup', () => { dragging = null; });
+glCanvas.addEventListener('pointerup', (e) => {
+  const wasTap = dragging && !dragging.active && performance.now() - dragging.at < 800;
+  dragging = null;
+  // Dance mode: a simple tap on the preview person seeds the lock directly
+  // (no need to open the picker first). Dragging still reframes, as before.
+  if (wasTap && $('presetSel').value === 'dance') selectPreviewTap(e);
+});
+glCanvas.addEventListener('pointercancel', () => { dragging = null; });
 
 function mappedTime(t) {
   let offset = 0;
@@ -194,11 +211,10 @@ function currentSubtitle() {
   return state.sourceCues.find((c) => video.currentTime >= c.start && video.currentTime <= c.end)?.text || '';
 }
 function renderLoop() {
-  // Picker boxes show only while paused at (near) the pick moment; during
-  // playback/analysis/export the normal follow overlay takes over.
-  const picker = state.picker;
-  $('personPicker').hidden = !(picker && video.paused && !state.analyzing && !state.exporting &&
-    Math.abs(video.currentTime - picker.t) <= 0.35);
+  // Picker stays open while paused (seeking must not make taps vanish);
+  // playback/analysis/export close it and the follow overlay takes over.
+  if (state.analyzing || state.exporting || !video.paused) state.pickerVisible = false;
+  $('personPicker').hidden = !(state.picker && state.pickerVisible);
   const p = effectiveParams();
   try {
     const plugin = getReframer(['flat-crop','equirect-360','ultrawide-pan'][p.mode]);
@@ -443,10 +459,11 @@ syncDanceOptions();
 // fit-to-stage (not the reframed crop), so numbered boxes are simply the
 // normalized bbox coordinates — correct under any aspect/crop/360 setting.
 // The overlay + thumbnails are DOM only and never enter the export canvas.
-const PICK_HINT = '先把預覽拖到舞者清楚入鏡的時間點，再按「選擇要鎖的人」，點選畫面上的人物；沒被框到？直接點他。未選擇時依上方鎖定策略自動抓人。';
+const PICK_HINT = '先把預覽拖到舞者清楚入鏡的時間點，再按「選擇要鎖的人」，點選畫面上的人物；沒被框到？直接點他。直接點預覽畫面裡的人也可以。未選擇時依上方鎖定策略自動抓人。';
 function clearPersonPicker() {
   state.danceSeed = null;
   state.picker = null;
+  state.pickerVisible = false;
   $('personPicker').hidden = true;
   $('pickerBoxes').innerHTML = '';
   $('personThumbs').innerHTML = '';
@@ -480,7 +497,8 @@ function renderPickerPeople() {
     box.style.height = `${clamp(m.bboxH, 0.03, 1) * 100}%`;
     box.innerHTML = `<span>人物 ${i + 1}</span>`;
     box.setAttribute('aria-label', `選擇人物 ${i + 1}（${positionHint(m.cx)}）`);
-    box.addEventListener('click', (e) => {
+    box.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
       e.stopPropagation(); // detected-person tap must not become a manual point
       selectPickedPerson(i);
     });
@@ -521,33 +539,128 @@ async function applyDanceSeed(base) {
   }
 }
 async function selectPickedPerson(i) {
-  const picker = state.picker;
-  if (!picker?.people[i]) return;
-  picker.selectedIndex = i;
-  picker.manualPoint = null;
-  const m = picker.people[i];
-  state.danceSeed = { t: picker.t, cx: m.cx, cy: m.cy, bboxW: m.bboxW, bboxH: m.bboxH };
-  await applyDanceSeed(`已選擇人物 ${i + 1}（${formatTime(picker.t)} 處）`);
+  try {
+    const picker = state.picker;
+    if (!picker?.people[i]) return;
+    picker.selectedIndex = i;
+    picker.manualPoint = null;
+    const m = picker.people[i];
+    state.danceSeed = { t: picker.t, cx: m.cx, cy: m.cy, bboxW: m.bboxW, bboxH: m.bboxH };
+    state.pickerVisible = true;
+    await applyDanceSeed(`已選擇人物 ${i + 1}（${formatTime(picker.t)} 處）`);
+  } catch (e) {
+    $('pickStatus').textContent = `選擇人物失敗：${e.message}。可直接點畫面裡的人手動指定。`;
+  }
 }
 async function selectManualPoint(cx, cy) {
-  const picker = state.picker;
-  if (!picker) return;
-  picker.selectedIndex = -1;
-  picker.manualPoint = { cx, cy };
-  state.danceSeed = makeManualSeed({ t: picker.t, cx, cy, people: picker.people });
-  await applyDanceSeed(
-    `已手動指定鎖定位置（${formatTime(picker.t)} 處），分析時會追蹤最接近此位置的人`);
+  try {
+    const picker = state.picker;
+    if (!picker) return;
+    picker.selectedIndex = -1;
+    picker.manualPoint = { cx, cy };
+    state.danceSeed = makeManualSeed({ t: picker.t, cx, cy, people: picker.people });
+    state.pickerVisible = true;
+    $('personPicker').hidden = false;
+    // Immediate feedback (marker + status) before any async rescore.
+    renderPickerPeople();
+    $('clearSeedBtn').hidden = false;
+    $('pickStatus').textContent =
+      `已手動指定鎖定位置（${formatTime(picker.t)} 處），分析時會追蹤最接近此位置的人`;
+    await applyDanceSeed(
+      `已手動指定鎖定位置（${formatTime(picker.t)} 處），分析時會追蹤最接近此位置的人`);
+  } catch (e) {
+    $('pickStatus').textContent = `手動指定失敗：${e.message}。請再點一次畫面裡的人。`;
+  }
 }
-// Manual fallback: tapping anywhere else on the fit-to-frame picker sets a
-// seed point, even when the detector missed that dancer entirely (the
-// reported group-dance case: only one person boxed, target second-from-right).
-$('pickerBoxes').addEventListener('click', (e) => {
-  if (!state.picker) return;
-  const rect = $('pickerBoxes').getBoundingClientRect();
+/** Capture the current video frame into the picker (full source frame). */
+function capturePickerFrame() {
+  const scale = Math.min(1, 1280 / Math.max(1, video.videoWidth));
+  const frame = document.createElement('canvas');
+  frame.width = Math.max(2, Math.round(video.videoWidth * scale));
+  frame.height = Math.max(2, Math.round(video.videoHeight * scale));
+  frame.getContext('2d').drawImage(video, 0, 0, frame.width, frame.height);
+  const pickerCanvas = $('pickerFrame');
+  pickerCanvas.width = frame.width; pickerCanvas.height = frame.height;
+  pickerCanvas.getContext('2d').drawImage(frame, 0, 0);
+  return frame;
+}
+/**
+ * Tap on the main WebGL preview (dance mode): seed the lock at the tapped
+ * person without opening the picker first, then show the picker overlay
+ * with the manual marker so the tap is visibly confirmed.
+ */
+async function selectPreviewTap(e) {
+  try {
+    if (!state.duration || !video.videoWidth) {
+      $('pickStatus').textContent = '請先載入影片，再直接點預覽畫面裡要鎖的人。';
+      return;
+    }
+    if (state.analyzing || state.exporting) {
+      $('pickStatus').textContent = '分析／匯出進行中，完成後再點選要鎖的人。';
+      return;
+    }
+    const rect = glCanvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const { cx, cy } = previewTapToSource({
+      dx: (e.clientX - rect.left) / rect.width,
+      dy: (e.clientY - rect.top) / rect.height,
+      params: effectiveParams(), canvasAspect: canvasAspect(), videoAspect: videoAspect(),
+    });
+    video.pause();
+    state.previewEnd = null;
+    const t = video.currentTime;
+    // Reuse detected people when tapping at the same moment the picker
+    // already analyzed; otherwise start a fresh manual-only picker.
+    if (!state.picker || Math.abs(state.picker.t - t) > 0.35) {
+      state.picker = { t, people: [], frame: capturePickerFrame(),
+        selectedIndex: -1, manualPoint: null };
+    }
+    state.pickerVisible = true;
+    $('personPicker').hidden = false;
+    await selectManualPoint(cx, cy);
+  } catch (err) {
+    $('pickStatus').textContent = `點選失敗：${err.message}。請按「選擇要鎖的人」再點畫面裡的人。`;
+  }
+}
+// Manual fallback: tapping anywhere on the picker overlay sets a seed point,
+// even when the detector missed that dancer entirely (the reported
+// group-dance case: only one person boxed, target second-from-right).
+// Handler is on the whole overlay (not just the frame) so no tap is silent.
+$('personPicker').addEventListener('pointerdown', (e) => {
+  if (e.target.closest('button')) return; // boxes / close handle themselves
+  if (!state.picker) {
+    $('pickStatus').textContent = '請先按「選擇要鎖的人」，或直接點預覽畫面裡的人。';
+    return;
+  }
+  const rect = $('pickerFrameWrap').getBoundingClientRect();
   if (!rect.width || !rect.height) return;
-  const cx = clamp((e.clientX - rect.left) / rect.width, 0, 1);
-  const cy = clamp((e.clientY - rect.top) / rect.height, 0, 1);
-  selectManualPoint(cx, cy);
+  const dx = (e.clientX - rect.left) / rect.width;
+  const dy = (e.clientY - rect.top) / rect.height;
+  if (dx < 0 || dx > 1 || dy < 0 || dy > 1) {
+    // Tapped the dark area / hint below the frame: say so instead of nothing.
+    $('pickerHint').textContent = '👆 請點畫面裡的人（上方完整畫面內），沒被框到也可以直接點他';
+    $('pickStatus').textContent = '剛才點在畫面外了：請點上方完整畫面裡要鎖的人。';
+    return;
+  }
+  $('pickerHint').textContent = '👆 點選要鎖定的人（或點下方縮圖）；沒被框到？直接點他';
+  selectManualPoint(clamp(dx, 0, 1), clamp(dy, 0, 1));
+});
+$('pickerCloseBtn').addEventListener('pointerdown', (e) => e.stopPropagation());
+$('pickerCloseBtn').addEventListener('click', () => {
+  state.pickerVisible = false;
+  $('personPicker').hidden = true;
+  $('pickStatus').textContent = state.danceSeed
+    ? '已關閉選人畫面，鎖定選擇保留。按「開始本地分析」即可，或再按「選擇要鎖的人」重新選。'
+    : PICK_HINT;
+});
+// Seeking while the picker is open keeps it (and the seed) — just note that
+// the shown frame is still the pick moment.
+video.addEventListener('seeked', () => {
+  if (state.picker && state.pickerVisible &&
+      Math.abs(video.currentTime - state.picker.t) > 0.35) {
+    $('pickerHint').textContent =
+      `👆 畫面停在 ${formatTime(state.picker.t)} 的選人時刻（鎖定時間不變）；點畫面裡的人可改選，或按右上「關閉」`;
+  }
 });
 $('pickPersonBtn').addEventListener('click', async () => {
   const status = (m) => { $('pickStatus').textContent = m; };
@@ -587,6 +700,7 @@ $('pickPersonBtn').addEventListener('click', async () => {
       }
     }
     renderPickerPeople();
+    state.pickerVisible = true;
     $('personPicker').hidden = false;
     document.querySelector('.stageWrap').scrollIntoView({ behavior: 'smooth', block: 'center' });
     if (!people.length) {

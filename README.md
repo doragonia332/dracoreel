@@ -46,7 +46,8 @@ python3 -m http.server 8000
      需連網下載數 MB 模型，之後快取；影片不離開電腦）鎖定一位舞者
      （可先把預覽拖到舞者入鏡處，按「👆 選擇要鎖的人」點選畫面上的編號框
      或人物縮圖指定要鎖誰；多人偵測用 full 模型＋重疊分塊裁切合併去重，
-     若目標沒被框到（例如右邊第二個），直接點他即可手動指定位置；
+     若目標沒被框到（例如右邊第二個），直接點他即可手動指定位置，
+     也可以不開選人畫面、直接點預覽畫面裡的人（輕點；拖曳仍是構圖）；
      未指定時依最大／最靠近中心／最左／最右策略
      自動抓人。指定後從點選時間點往前、往後以最近鄰追蹤同一人、不跳人；
      以位置判斷、非臉部辨識），
@@ -216,7 +217,8 @@ fails due to ES-module CORS — use a local server or Pages.
      "👆 選擇要鎖的人" to pick exactly who to lock (numbered boxes on the
      full frame + person thumbnails). Group detection uses the full model
      plus overlapping tile crops merged/de-duplicated; if your dancer is not
-     boxed (e.g. second from right), tap them directly for a manual seed.
+     boxed (e.g. second from right), tap them directly for a manual seed —
+     or simply tap the person in the main preview (a tap seeds, a drag reframes).
      Tracking then runs both forward and
      backward from the pick moment. Without a pick it acquires by strategy
      (largest/center/leftmost/rightmost). Either way nearest-neighbor

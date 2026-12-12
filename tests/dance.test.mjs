@@ -4,7 +4,7 @@ import {
   poseMetrics, motionBetween, choosePerson, buildLockedTrack, lockTrack, danceScores,
   smoothFollowTrack, trackAt, followParamsAt, panForCenter, cropWindow,
   zoomForPerson, poseSamplePlan, analyzeDanceSamples, describeDanceSegment,
-  POSE_TILES, mapTileLandmarks, mergePoseDetections, bboxIoU, makeManualSeed,
+  POSE_TILES, mapTileLandmarks, mergePoseDetections, bboxIoU, makeManualSeed, previewTapToSource,
 } from '../js/dance.js';
 
 // Synthetic 33-point pose: center (cx,cy), height h, limbs swing with `phase`.
@@ -297,4 +297,26 @@ test('manual seed: defaults, borrowed bbox, locks nearest person in samples', ()
     duration: 5, target: 3, strategy: 'largest', seed,
   });
   assert.match(note, /手動指定的位置/);
+});
+
+test('previewTapToSource: tap maps through crop and 360 reframing', () => {
+  const flat = { mode: 0, zoom: 1, panX: 0, panY: 0 };
+  // 9:16 canvas, 16:9 video, zoom 1: only the center slice is visible.
+  const center = previewTapToSource({ dx: 0.5, dy: 0.5, params: flat, canvasAspect: 9 / 16, videoAspect: 16 / 9 });
+  assert.ok(Math.abs(center.cx - 0.5) < 1e-9 && Math.abs(center.cy - 0.5) < 1e-9);
+  const right = previewTapToSource({ dx: 1, dy: 0.5, params: flat, canvasAspect: 9 / 16, videoAspect: 16 / 9 });
+  assert.ok(right.cx > 0.5 && right.cx < 0.75, `right edge cx=${right.cx}`);
+  // Panned right: same display tap lands further right in the source.
+  const panned = previewTapToSource({ dx: 0.5, dy: 0.5, params: { ...flat, panX: 1 }, canvasAspect: 9 / 16, videoAspect: 16 / 9 });
+  assert.ok(panned.cx > 0.7, `panned cx=${panned.cx}`);
+  // Inverse of panForCenter: tapping display center after centering on a
+  // person returns that person's source position.
+  const { panX, panY } = panForCenter(0.62, 0.45, 1.6, 9 / 16, 16 / 9);
+  const back = previewTapToSource({ dx: 0.5, dy: 0.5,
+    params: { mode: 0, zoom: 1.6, panX, panY }, canvasAspect: 9 / 16, videoAspect: 16 / 9 });
+  assert.ok(Math.abs(back.cx - 0.62) < 0.02 && Math.abs(back.cy - 0.45) < 0.02);
+  // 360: center tap = yaw/pitch direction; yaw 90 -> cx 0.75.
+  const sph = previewTapToSource({ dx: 0.5, dy: 0.5,
+    params: { mode: 1, yawDeg: 90, pitchDeg: 0, fovDeg: 75 }, canvasAspect: 9 / 16, videoAspect: 2 });
+  assert.ok(Math.abs(sph.cx - 0.75) < 1e-6 && Math.abs(sph.cy - 0.5) < 1e-6);
 });

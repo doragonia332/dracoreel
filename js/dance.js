@@ -362,6 +362,38 @@ export function panForCenter(cx, cy, zoom, canvasAspect, videoAspect) {
 }
 
 /**
+ * Inverse of the preview reframing: a tap at display fraction (dx, dy)
+ * (0..1 across the canvas, top-left origin) -> source-normalized (cx, cy).
+ * Flat/ultra-wide invert the crop window; 360 inverts the perspective ray
+ * to equirectangular coordinates (matching the WebGL shader + follow yaw).
+ */
+export function previewTapToSource({ dx = 0.5, dy = 0.5, params = {}, canvasAspect = 9 / 16, videoAspect = 16 / 9 } = {}) {
+  const x = clamp(dx, 0, 1), y = clamp(dy, 0, 1);
+  if (params.mode === 1) {
+    const rad = Math.PI / 180;
+    const yaw = (params.yawDeg || 0) * rad, pitch = (params.pitchDeg || 0) * rad;
+    const tanHalf = Math.tan(((params.fovDeg || 75) * rad) / 2);
+    let rx = (x * 2 - 1) * canvasAspect * tanHalf;
+    let ry = (1 - y * 2) * tanHalf;
+    let rz = -1;
+    const len = Math.hypot(rx, ry, rz); rx /= len; ry /= len; rz /= len;
+    const cyaw = Math.cos(yaw), syaw = Math.sin(yaw);
+    [rx, rz] = [cyaw * rx - syaw * rz, syaw * rx + cyaw * rz];
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    [ry, rz] = [cp * ry - sp * rz, sp * ry + cp * rz];
+    const lon = Math.atan2(rx, -rz);
+    const lat = Math.asin(clamp(ry, -1, 1));
+    return { cx: ((lon / (2 * Math.PI) + 0.5) % 1 + 1) % 1, cy: clamp(0.5 - lat / Math.PI, 0, 1) };
+  }
+  const zoom = Math.max(1, params.zoom || 1);
+  const { winW, winH } = cropWindow(zoom, canvasAspect, videoAspect);
+  return {
+    cx: clamp(0.5 + (params.panX || 0) * (0.5 - winW / 2) + (x - 0.5) * winW, 0, 1),
+    cy: clamp(0.5 - (params.panY || 0) * (0.5 - winH / 2) + (y - 0.5) * winH, 0, 1),
+  };
+}
+
+/**
  * Smoothed follow keyframes from a locked track.
  * Gaps are interpolated (short) or held; EMA smoothing + dead-zone +
  * max pan/zoom speed keep the virtual camera from jittering.
