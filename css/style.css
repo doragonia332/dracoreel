@@ -21,6 +21,9 @@ label.block{margin:10px 0}label.check{flex-direction:row;align-items:center;colo
 .stageWrap{position:relative;width:min(100%,520px);margin:0 auto;background:#000;border-radius:12px;overflow:hidden}
 #glCanvas{width:100%;display:block;touch-action:none;cursor:grab}
 #subtitleOverlay{position:absolute;left:6%;right:6%;bottom:7%;text-align:center;font-weight:700;color:#fff;text-shadow:0 2px 6px #000,0 0 2px #000;pointer-events:none;white-space:pre-wrap}
+#lockOverlay{position:absolute;border:2px dashed var(--green);border-radius:10px;pointer-events:none;transform:translate(-50%,-50%)}
+#lockOverlay span{position:absolute;top:-22px;left:0;background:rgba(0,0,0,.65);color:var(--green);font-size:12px;font-weight:700;padding:1px 7px;border-radius:6px;white-space:nowrap}
+#danceOptions{border:1px solid var(--line);border-radius:10px;padding:4px 14px;margin:10px 0;background:#14161e}
 .transport input[type=range]{flex:1}
 #timeline{width:100%;background:#12131a;border:1px solid var(--line);border-radius:10px;cursor:pointer}
 .seg,.cue{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#14161e;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:6px 0;font-size:13px}

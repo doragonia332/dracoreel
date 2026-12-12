@@ -4,9 +4,13 @@
 //                    render(reframer, video, params) }
 //   `mode` is the WebGL shader mode for built-ins; custom plugins may ignore
 //   it and draw however they like (they receive the Reframer instance).
-// Analyzer plugin: { id, name, enabled, analyze(ctx) -> {scores, segments} }
-//   ctx: { visual, audio, semantic, duration, target, minLen, maxLen, intent }
+// Analyzer plugin: { id, name, enabled, analyze(ctx) -> {scores, segments, track?, note?} }
+//   ctx: { visual, audio, semantic, duration, target, minLen, maxLen, intent,
+//          video?, options?, samplePoseTrack?, onProgress?, isCancelled? }
+//   analyze may be async. `track` (optional) is follow keyframes
+//   [{t, cx, cy, scale, bboxW, bboxH}] the render path uses to follow a subject.
 import { selectSegments, selectRallySegments, sportsActivity, combineScores, normalize, clamp } from './core.js';
+import { analyzeDanceSamples } from './dance.js';
 
 const reframers = new Map();
 const analyzers = new Map();
@@ -59,6 +63,25 @@ registerAnalyzer({
   analyze({ visual, audio, semantic, duration, target, minLen, maxLen }) {
     const scores = combineScores({ visual, audio, semantic }, duration);
     return { scores, rallies: [], segments: selectSegments(scores, { target, minLen, maxLen, mergeGap: 2 }), note: '' };
+  },
+});
+registerAnalyzer({
+  id: 'dance', name: '跳舞鎖定人（姿態追蹤跟隨）', enabled: true,
+  // Pose sampling is provided by the app (ctx.samplePoseTrack) so this
+  // registry stays free of DOM/MediaPipe; pure track logic lives in dance.js.
+  async analyze(ctx) {
+    if (!ctx.samplePoseTrack)
+      throw new Error('跳舞鎖定需要姿態取樣（ctx.samplePoseTrack）：請按「開始本地分析」載入姿態模型。');
+    const samples = await ctx.samplePoseTrack({
+      onProgress: ctx.onProgress, isCancelled: ctx.isCancelled,
+    });
+    return analyzeDanceSamples(samples, {
+      duration: ctx.duration, target: ctx.target, minLen: ctx.minLen, maxLen: ctx.maxLen,
+      audio: ctx.audio, semantic: ctx.semantic,
+      strategy: ctx.options?.lockStrategy || 'largest',
+      smoothing: ctx.options?.smoothing ?? 0.6,
+      canvasAspect: ctx.options?.canvasAspect, videoAspect: ctx.options?.videoAspect,
+    });
   },
 });
 registerAnalyzer({

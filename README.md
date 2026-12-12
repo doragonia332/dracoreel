@@ -2,7 +2,7 @@
 
 > 龍囤寶藏，DracoReel 囤精華。— Doragonia 出品
 
-把很長的影片（360／超廣角／固定機位運動／旅遊短片）剪成 30 秒／60 秒精華，
+把很長的影片（360／超廣角／固定機位運動／跳舞／旅遊短片）剪成 30 秒／60 秒精華，
 附 caption／字幕，輸出新的 MP4。全程在瀏覽器本地執行，影片不上傳。
 
 **線上版**：https://doragonia332.github.io/dracoreel/
@@ -42,6 +42,14 @@ python3 -m http.server 8000
      低活動死時間被懲罰；優先選完整 rally（前後各加 1 秒），依強度／長度／
      音訊峰值排序填滿 30s/60s。啟發式偵測，不做球體／姿勢追蹤。
    - **一般預設**：畫面＋音量＋字幕語意綜合亮點選段。
+   - **跳舞鎖定人**：瀏覽器內姿態追蹤（MediaPipe PoseLandmarker，首次使用
+     需連網下載數 MB 模型，之後快取；影片不離開電腦）鎖定一位舞者
+     （最大／最靠近中心／最左／最右，鎖定後以最近鄰保持同一人、不跳人），
+     依動作能量＋肢體幅度＋音訊節拍選段，鏡頭以平滑跟隨（死區＋速度上限、
+     可調平滑度）自動 pan/zoom 讓舞者保持在畫面中，預覽有鎖定框（不燒入
+     匯出），匯出同樣跟隨；360 模式改以 yaw/pitch 跟隨。手動拖曳構圖會
+     自動解除跟隨。限制：只鎖一人、全身入鏡效果最好，遮擋／快速旋轉可能
+     短暫失去追蹤（超過 2 秒依策略重新抓人）。
 5. **選段編輯**：每段可勾選／取消、改起訖秒數、點預覽、改 caption。
    目標長度 30s／60s／自訂，改了會自動重選。
 6. **Caption／字幕**：每段一條可編輯 caption（來自字幕檔、訊號描述、
@@ -100,6 +108,8 @@ js/core.js          純邏輯（無 DOM）：字幕解析/重映射、語意評�
 js/webgl.js         WebGL 重新構圖渲染器（平面/360/超廣角 shader）
 js/plugins.js       Reframer / Analyzer plugin registry 與內建實作
 js/harness.js       選用 LLM harness：工具呼叫迴圈、草稿規劃、JSON fallback
+js/dance.js         跳舞鎖定純邏輯：姿態指標、鎖定/保持、舞段評分、跟隨平滑
+js/pose.js          MediaPipe 姿態取樣（懶載入 CDN，僅跳舞模式首次使用時下載）
 js/mp4meta.js       最小 MP4 box 解析（mvhd 時間、©xyz GPS）
 js/app.js           UI 綁定、分析管線、匯出（MediaRecorder）
 tests/              Node 單元測試：node --test tests/*.test.mjs
@@ -122,7 +132,10 @@ docs/PLUGINS.md     Plugin 介面、diffusion 說明、Four Square 規格
 - **Whisper 語音轉字幕未內建**（模型大、相容性不一），v0.1 請匯入字幕檔。
 - **Diffusion 構圖不內建**：會發明像素、太重、時間一致性差；只提供外部
   GPU 服務（如 ComfyUI）連線檢查的 adapter 入口，見 docs/PLUGINS.md。
-- **運動偵測是啟發式**：不追蹤球與姿勢；固定機位、動作與擊球聲明顯時效果最好。
+- **運動偵測是啟發式**：不追蹤球；固定機位、動作與擊球聲明顯時效果最好。
+- **跳舞鎖定**：姿態模型首次需連網下載（數 MB）；只鎖一人，全身入鏡最好，
+  遮擋／快速旋轉／多人交叉可能短暫失去或（罕見）換人；跟隨構圖以裁切為主，
+  舞者太靠近畫面邊緣時 pan 會到上限、無法完全置中。
 - **旅遊地點**：無 GPS 時無法自動知道地名（見上）。
 - **LLM Harness**：LLM 只看 metadata／字幕節錄／（勾選時）抽樣畫面，
   看不到完整影片；工具呼叫支援度依模型而異，不支援時退回 JSON 規劃。
@@ -130,14 +143,14 @@ docs/PLUGINS.md     Plugin 介面、diffusion 說明、Four Square 規格
 ## 隱私
 
 本地優先：核心功能不需網路、不上傳影片。會連網的只有你主動點擊的選用功能
-（LLM Harness、API 精修／重排、Nominatim 反查、API 猜地點、diffusion 連線檢查），
+（跳舞模式首次下載姿態模型、LLM Harness、API 精修／重排、Nominatim 反查、API 猜地點、diffusion 連線檢查），
 UI 上都有標示傳送內容。Harness 永不傳送影片檔；抽樣畫面預設不傳、勾選才傳。
 
 ## Roadmap
 
 - 瀏覽器內 Whisper（transformers.js，實驗性、明確標示）自動產生字幕
 - Four Square 分析器（pose tracking＋事件模型，規格見 docs/PLUGINS.md）
-- 球體／姿勢追蹤強化運動偵測（MediaPipe 等，opt-in CDN）
+- 球體追蹤強化運動偵測；跳舞鎖定支援多人切換／指定舞者
 - ffmpeg.wasm 離線匯出（非即時、可精確裁切與轉檔）
 - Diffusion 外部服務完整流程（送段→取回→接回時間軸）
 - MP4 `loci` GPS 解析、旅遊地圖內嵌顯示
@@ -150,7 +163,7 @@ MIT，見 [LICENSE](LICENSE)。
 
 # DracoReel — Local-first automatic video clipping (English)
 
-Turn long videos (360 / ultra-wide / fixed-camera sports / travel clips) into
+Turn long videos (360 / ultra-wide / fixed-camera sports / dance / travel clips) into
 30s/60s highlight reels with captions, exported as a new MP4. Everything runs
 locally in the browser; your video never leaves your machine.
 
@@ -188,6 +201,17 @@ fails due to ES-module CORS — use a local server or Pages.
      (with 1s padding) are ranked by intensity/duration/audio peaks to fill
      the budget. Heuristic — no ball/pose tracking.
    - **General preset:** combined visual + audio + semantic highlight scores.
+   - **Dance person-lock:** in-browser pose tracking (MediaPipe
+     PoseLandmarker; first use downloads a few-MB model from CDN, then
+     cached; video never leaves your machine) locks onto one dancer
+     (largest/center/leftmost/rightmost, then nearest-neighbor persistence so
+     it doesn't jump between dancers), scores segments by motion energy +
+     limb extent + audio beat, and smoothly follows with auto pan/zoom
+     (dead-zone + speed clamp, adjustable smoothing; yaw/pitch in 360 mode).
+     A lock box shows in preview only (never burned into export); export
+     follows the same track. Manual reframing releases the lock. Limits:
+     single person, best with full body in frame; occlusion/fast spins may
+     lose the track briefly (re-acquires by strategy after >2s).
 5. **Edit segments:** include/exclude, adjust start/end, preview, edit caption.
    30s/60s/custom target re-runs selection.
 6. **Captions:** one editable caption per segment (transcript, signal
@@ -239,7 +263,8 @@ is never sent; cloud APIs may charge per token/image.
 
 See the tree above. Reframing and analysis are plugins — see
 [docs/PLUGINS.md](docs/PLUGINS.md). Pure logic lives in `js/core.js`, the
-optional LLM harness loop in `js/harness.js`; both are unit-tested with
+optional LLM harness loop in `js/harness.js`, dance person-lock logic in
+`js/dance.js` (+ lazy MediaPipe sampling in `js/pose.js`); all unit-tested with
 `node --test tests/*.test.mjs`.
 
 ## Honest limitations
@@ -255,8 +280,11 @@ optional LLM harness loop in `js/harness.js`; both are unit-tested with
 - **No built-in diffusion reframing** — it invents pixels, is too heavy for
   in-browser realtime, and has temporal-consistency issues; only an external
   GPU-service adapter stub (connectivity check) is provided.
-- **Sports detection is heuristic** (no ball/pose tracking); works best with a
+- **Sports detection is heuristic** (no ball tracking); works best with a
   fixed camera and clear motion/ball-hit audio.
+- **Dance lock** needs a one-time model download; single person, full body
+  in frame works best; occlusion/fast spins/crossing dancers may briefly
+  lose (rarely switch) the lock; near frame edges pan saturates.
 - **Travel place names** need GPS or an opt-in service.
 
 ## Privacy
@@ -268,7 +296,7 @@ what is sent.
 ## Roadmap
 
 In-browser Whisper (experimental), Four Square analyzer (spec in
-docs/PLUGINS.md), ball/pose tracking, ffmpeg.wasm offline export, full
+docs/PLUGINS.md), ball tracking, multi-dancer switching, ffmpeg.wasm offline export, full
 diffusion external-service flow, MP4 `loci` GPS, embedded travel map.
 
 ## License

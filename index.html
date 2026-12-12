@@ -32,6 +32,7 @@
   <h2>2. 預覽與重新構圖（WebGL）</h2>
   <div class="stageWrap">
     <canvas id="glCanvas" width="540" height="960"></canvas>
+    <div id="lockOverlay" hidden><span>🔒 鎖定</span></div>
     <div id="subtitleOverlay"></div>
   </div>
   <video id="video" playsinline crossorigin="anonymous" hidden></video>
@@ -86,6 +87,21 @@
     <label>片段最短（秒）<input id="minLen" type="number" min="2" max="60" value="4"></label>
     <label>片段最長（秒）<input id="maxLen" type="number" min="4" max="180" value="25"></label>
   </div>
+  <div id="danceOptions" hidden>
+    <div class="grid">
+      <label>鎖定對象
+        <select id="lockStrategy">
+          <option value="largest" selected>最大／最靠近中心</option>
+          <option value="center">最靠近畫面中心</option>
+          <option value="left">最左邊的人</option>
+          <option value="right">最右邊的人</option>
+        </select>
+      </label>
+      <label>跟隨平滑度 <span id="followSmoothVal"></span><input id="followSmooth" type="range" min="0" max="100" step="5" value="60"></label>
+      <label class="check"><input id="followLock" type="checkbox" checked> 鏡頭跟隨鎖定（預覽＋匯出；手動拖曳構圖會自動關閉）</label>
+    </div>
+    <p class="hint">💃 跳舞鎖定：用瀏覽器內姿態追蹤（MediaPipe）鎖定一位舞者，依動作能量／幅度／音訊節拍選段，鏡頭平滑跟隨。首次使用需連網下載姿態模型（數 MB，之後快取），影片不離開你的電腦。限制：只鎖一人；全身入鏡效果最好，遮擋／快速旋轉可能短暫失去追蹤，失去超過 2 秒會依鎖定策略重新抓人。</p>
+  </div>
   <label class="block">✏️ 剪輯需求 prompt（選填；留空＝純訊號剪輯）
     <textarea id="intent" rows="2" placeholder="例：只要精彩來回和得分瞬間，caption 寫得熱血一點／找好笑的對話，節奏快一點"></textarea>
   </label>
@@ -97,7 +113,7 @@
     <progress id="analyzeProgress" max="1" value="0" hidden></progress>
     <span id="analyzeStatus" class="hint"></span>
   </div>
-  <p class="hint">運動預設為啟發式：持續動作＋音訊能量（擊球聲等峰值）視為來回進行中，低活動的撿球／走動死時間會被懲罰；優先選完整 rally 並加前後 1 秒。v0.1 不做球體／姿勢追蹤。</p>
+  <p class="hint">運動預設為啟發式：持續動作＋音訊能量（擊球聲等峰值）視為來回進行中，低活動的撿球／走動死時間會被懲罰；優先選完整 rally 並加前後 1 秒，不做球體追蹤。跳舞模式則用姿態追蹤鎖定舞者並跟隨構圖。</p>
   <canvas id="timeline" width="960" height="110"></canvas>
   <p class="hint">分數時間軸：藍色＝每秒亮點分數，綠色＝已選片段。點時間軸可跳到該處預覽。</p>
   <div id="segmentList"></div>

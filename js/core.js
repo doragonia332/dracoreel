@@ -233,8 +233,9 @@ export function generateScript({ title = 'Caption／片段表', intent = '', tar
   let offset = 0;
   segments.forEach((seg, i) => {
     lines.push(`## 片段 ${i + 1}｜原片 ${formatTime(seg.start)}–${formatTime(seg.end)} → 新片 ${formatTime(offset)}–${formatTime(offset + seg.end - seg.start)}`);
-    lines.push(`- 分數：${(seg.score ?? 0).toFixed(2)}｜理由：${mode === 'sports' ? '偵測為來回進行中（持續動作＋音訊），避開低活動死時間' : segmentReason(seg, cueScores, signals)}`);
+    lines.push(`- 分數：${(seg.score ?? 0).toFixed(2)}｜理由：${mode === 'sports' ? '偵測為來回進行中（持續動作＋音訊），避開低活動死時間' : mode === 'dance' ? '姿態追蹤：動作能量＋肢體幅度＋音訊節拍，鏡頭鎖定跟隨舞者' : segmentReason(seg, cueScores, signals)}`);
     if (mode === 'sports') lines.push(`- Caption 建議：${describeSportsSegment(seg, signals.audioNorm || [])}`);
+    if (mode === 'dance' && seg.caption) lines.push(`- Caption 建議：${seg.caption}`);
     const segCues = cues.filter((c) => c.end > seg.start && c.start < seg.end);
     if (segCues.length) {
       lines.push('- Caption（字幕）：');

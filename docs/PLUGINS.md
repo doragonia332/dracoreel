@@ -28,7 +28,7 @@ registerReframer({
 
 ## Analyzer plugin
 
-分析模式（運動／一般、之後的 Four Square）都是 analyzer plugin；旅遊模式
+分析模式（運動／一般／跳舞鎖定人、之後的 Four Square）都是 analyzer plugin；旅遊模式
 是多檔流程，內部重用同一套選段邏輯。UI 的「分析模式」選單由 registry 自動產生：註冊一個新的 analyzer
 就會自動出現在選單裡，不用改 HTML。載入方式是在 `js/app.js`（或
 `js/plugins.js`）加一行 import 你的 plugin 檔，範例見
@@ -42,9 +42,16 @@ registerAnalyzer({
   id: 'my-analyzer',
   name: '我的分析器',
   enabled: true,
-  // ctx: { visual, audio, semantic, duration, target, minLen, maxLen, intent }
+  // ctx: { visual, audio, semantic, duration, target, minLen, maxLen, intent,
+  //        video?, options?, samplePoseTrack?, onProgress?, isCancelled? }
   //   visual/audio/semantic 是每秒一筆的分數陣列（可能為空）。
-  // 回傳: { scores, segments: [{start,end,score,include}], rallies?, note? }
+  //   擴充欄位（向後相容）：video 是影片元素；options 是 UI 選項
+  //   （lockStrategy/smoothing/canvasAspect/videoAspect）；
+  //   samplePoseTrack({onProgress,isCancelled}) 由 app 提供、回傳姿態取樣
+  //   [{t, poses:[landmarks]}]（結果會被快取）；analyze 可以是 async。
+  // 回傳: { scores, segments: [{start,end,score,include}], rallies?, track?, note? }
+  //   track（選用）是跟隨關鍵幀 [{t,cx,cy,scale,bboxW,bboxH}]：app 會在
+  //   預覽與匯出時依影片時間插值，覆寫 pan/zoom（360 模式覆寫 yaw/pitch/FOV）。
   analyze(ctx) {
     const scores = ctx.visual; // 換成你的邏輯
     return {
@@ -55,6 +62,29 @@ registerAnalyzer({
   },
 });
 ```
+
+## 跳舞鎖定人 analyzer（track 回傳型範例）
+
+內建 `dance` analyzer 是「回傳 track」的完整範例，分三層：
+
+- `js/pose.js`（瀏覽器專用）：懶載入 MediaPipe Tasks Vision
+  PoseLandmarker（CDN bundle＋WASM＋lite 模型，釘版 0.10.14），
+  **只在使用者選跳舞模式並按分析時**才下載（數 MB，之後快取）；
+  依影片長度自適應取樣（≤3 分鐘 4fps、更長 2fps、上限約 1200 個取樣），
+  `numPoses: 4`，GPU delegate 失敗自動退 CPU；載入失敗丟出明確錯誤，
+  app 會 fallback 到一般模式。影片畫面不離開裝置。
+- `js/dance.js`（純邏輯，Node 可測）：landmarks → 中心/bbox/肢體幅度、
+  加權動作能量（手腕/腳踝/頭權重高）、鎖定策略（最大/中心/最左/最右）＋
+  最近鄰保持（不跳到另一位舞者，失去 >2 秒才重新抓人）、每秒舞段評分
+  （動作＋幅度＋音訊節拍＋語意，未偵測秒數懲罰）、跟隨關鍵幀平滑
+  （EMA＋死區＋pan/zoom 速度上限、間隙插值、依 bbox 高度自動 zoom）。
+- `js/plugins.js` 的 `dance` analyzer 把兩者接起來：
+  `samples = await ctx.samplePoseTrack(...)` →
+  `analyzeDanceSamples(samples, {...})` → `{scores, segments, track, note}`。
+  姿態取樣結果由 app 快取，改目標長度/鎖定策略/平滑度會即時重算、不重跑偵測。
+
+誠實邊界：只鎖一人；全身入鏡、光線足夠時最好；遮擋、快速旋轉、多人交叉
+可能短暫失去追蹤；跟隨是裁切式構圖，舞者貼近畫面邊緣時 pan 會飽和。
 
 ## LLM Harness（選用，`js/harness.js`）
 
@@ -112,8 +142,8 @@ UI 分析器選單裡有一個停用的「Four Square（即將推出）」入口
 - **場景**：四個方格（quadrant）的球場，每格一名玩家，球落地／出界淘汰、遞補。
 - **需要的能力**：
   - 場地偵測：四格邊界（可先讓使用者手動標四個角，半自動）。
-  - 玩家追蹤：瀏覽器內 pose tracking（例如 MediaPipe Pose / MoveNet，
-    經 CDN 載入、需明確標示），判斷每名玩家在哪一格、何時被淘汰。
+  - 玩家追蹤：瀏覽器內 pose tracking（可重用跳舞模式的 `js/pose.js`
+    MediaPipe 取樣與 `js/dance.js` 鎖定邏輯，擴充為多人），判斷每名玩家在哪一格、何時被淘汰。
   - 球偵測：小目標高速移動，純前端偵測可靠度低；可能需要使用者 GPU 服務
     或接受「以音訊峰值＋玩家反應」近似彈跳事件。
 - **事件模型**：彈跳（bounce）、淘汰（elimination）、遞補（rotation）、

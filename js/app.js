@@ -4,6 +4,8 @@ import {
   generateScript, describeSportsSegment, normalize, groupStops, allocateDurations,
 } from './core.js';
 import { getAnalyzer, getReframer, listAnalyzers } from './plugins.js';
+import { followParamsAt, trackAt, cropWindow, describeDanceSegment } from './dance.js';
+import { samplePoseTrack } from './pose.js';
 import { readMp4Metadata } from './mp4meta.js';
 import { runHarness } from './harness.js';
 import { Reframer } from './webgl.js';
@@ -36,6 +38,7 @@ const state = {
   analyzing: false, cancelAnalysis: false, exporting: false, cancelExport: false,
   previewEnd: null, audioCtx: null, streamDest: null, cuesManual: false,
   loadedFile: null, travelClips: [], stops: [], sourceUrls: new Map(),
+  followTrack: null, poseSamples: null,
 };
 
 function params() {
@@ -44,6 +47,37 @@ function params() {
     panX: +$('panX').value, panY: +$('panY').value,
     yawDeg: +$('yaw').value, pitchDeg: +$('pitch').value, fovDeg: +$('fov').value,
   };
+}
+const canvasAspect = () => glCanvas.width / glCanvas.height;
+const videoAspect = () => (video.videoWidth ? video.videoWidth / video.videoHeight : 16 / 9);
+const followActive = () => !!(state.followTrack?.length && $('followLock')?.checked);
+/** Manual slider params, overridden per-frame by the follow track when locked on. */
+function effectiveParams() {
+  const base = params();
+  if (!followActive()) return base;
+  return followParamsAt(state.followTrack, video.currentTime, base, {
+    canvasAspect: canvasAspect(), videoAspect: videoAspect(),
+  });
+}
+/** Preview-only locked-person box (DOM overlay; never drawn into export canvas). */
+function updateLockOverlay(p) {
+  const overlay = $('lockOverlay');
+  const k = state.followTrack?.length ? trackAt(state.followTrack, video.currentTime) : null;
+  if (!k) { overlay.hidden = true; return; }
+  overlay.hidden = false;
+  overlay.style.opacity = followActive() ? '1' : '0.45';
+  if (p.mode === 1) { // 360: person is centered by yaw/pitch follow; approximate box
+    overlay.style.left = '50%'; overlay.style.top = '50%';
+    overlay.style.width = '34%'; overlay.style.height = '62%';
+    return;
+  }
+  const { winW, winH } = cropWindow(p.zoom, canvasAspect(), videoAspect());
+  const centerX = 0.5 + p.panX * (0.5 - winW / 2);
+  const centerY = 0.5 - p.panY * (0.5 - winH / 2); // source-space center (see dance.panForCenter)
+  overlay.style.left = `${clamp(0.5 + (k.cx - centerX) / winW, -0.2, 1.2) * 100}%`;
+  overlay.style.top = `${clamp(0.5 + (k.cy - centerY) / winH, -0.2, 1.2) * 100}%`;
+  overlay.style.width = `${clamp((k.bboxW || 0.3) / winW, 0.04, 1.4) * 100}%`;
+  overlay.style.height = `${clamp((k.bboxH || 0.6) / winH, 0.04, 1.4) * 100}%`;
 }
 function setAspect() {
   const [w, h] = ASPECTS[$('aspectSel').value];
@@ -58,9 +92,19 @@ function syncLabels() {
   $('fovVal').textContent = $('fov').value + '°';
   $('subSizeVal').textContent = $('subSize').value + 'px';
   $('subtitleOverlay').style.fontSize = $('subSize').value + 'px';
+  if ($('followSmoothVal')) $('followSmoothVal').textContent = $('followSmooth').value + '%';
 }
 ['zoom','panX','panY','yaw','pitch','fov','subSize'].forEach((id) => $(id).addEventListener('input', syncLabels));
-$('aspectSel').addEventListener('change', setAspect);
+// Manual reframing takes over from the follow lock.
+['zoom','panX','panY','yaw','pitch','fov'].forEach((id) => $(id).addEventListener('input', () => {
+  if (followActive()) $('followLock').checked = false;
+}));
+$('aspectSel').addEventListener('change', () => {
+  setAspect();
+  // Follow zoom depends on output aspect; recompute from cached pose samples.
+  if ($('presetSel').value === 'dance' && state.poseSamples)
+    rescoreAndSelect(true).catch(() => {});
+});
 setAspect(); syncLabels();
 
 // ---------- loading ----------
@@ -70,7 +114,9 @@ function loadSource(src, label) {
   state.sourceUrl = src.startsWith('blob:') ? null : src;
   video.src = src;
   $('videoInfo').textContent = `載入中：${label} …`;
-  state.segments = []; state.scores = []; renderSegments(); drawTimeline();
+  state.segments = []; state.scores = [];
+  state.followTrack = null; state.poseSamples = null;
+  renderSegments(); drawTimeline();
 }
 function loadFile(file) {
   if (!file) return;
@@ -112,6 +158,7 @@ let dragging = null;
 glCanvas.addEventListener('pointerdown', (e) => { dragging = { x: e.clientX, y: e.clientY }; glCanvas.setPointerCapture(e.pointerId); });
 glCanvas.addEventListener('pointermove', (e) => {
   if (!dragging) return;
+  if (followActive()) $('followLock').checked = false; // manual drag overrides follow
   const dx = (e.clientX - dragging.x) / glCanvas.clientWidth, dy = (e.clientY - dragging.y) / glCanvas.clientHeight;
   dragging = { x: e.clientX, y: e.clientY };
   if (+$('modeSel').value === 1) {
@@ -140,10 +187,12 @@ function currentSubtitle() {
   return state.sourceCues.find((c) => video.currentTime >= c.start && video.currentTime <= c.end)?.text || '';
 }
 function renderLoop() {
+  const p = effectiveParams();
   try {
-    const plugin = getReframer(['flat-crop','equirect-360','ultrawide-pan'][params().mode]);
-    plugin.render(reframer, video, params());
+    const plugin = getReframer(['flat-crop','equirect-360','ultrawide-pan'][p.mode]);
+    plugin.render(reframer, video, p);
   } catch (e) { $('videoInfo').textContent = e.message; }
+  updateLockOverlay(p);
   $('subtitleOverlay').textContent = currentSubtitle();
   if (state.duration) {
     $('seekBar').value = String(Math.round((video.currentTime / state.duration) * 1000));
@@ -262,16 +311,39 @@ $('analyzeBtn').addEventListener('click', async () => {
   const wasTime = video.currentTime;
   video.pause();
   try {
-    state.visual = await analyzeVisual((p, m) => { prog.value = p * 0.75; status(m); });
-    try {
-      state.audio = await analyzeAudio((p, m) => { prog.value = 0.75 + p * 0.25; status(m); });
-      status('分析完成（畫面＋音訊）。');
-    } catch (e) {
-      state.audio = [];
-      status(`分析完成（僅畫面）：${e.message}`);
+    if ($('presetSel').value === 'dance') {
+      // Dance: audio (beat/peaks) + pose sampling. Visual sampling is skipped;
+      // it only runs as a fallback if the pose model cannot load.
+      try {
+        state.audio = await analyzeAudio((p, m) => { prog.value = p * 0.2; status(m); });
+      } catch (e) {
+        state.audio = [];
+        status(`音訊略過（${e.message}），繼續姿態追蹤…`);
+      }
+      state.poseSamples = null; // force fresh pose sampling on explicit run
+      try {
+        await rescoreAndSelect(true, {
+          allowPoseSampling: true,
+          onProgress: (p, m) => { prog.value = 0.2 + p * 0.8; status(m); },
+        });
+      } catch (e) {
+        if (state.cancelAnalysis) throw e;
+        status(`${e.message} 已改用一般模式分析（畫面＋音訊）作為 fallback。`);
+        state.visual = await analyzeVisual((p, m) => { prog.value = p; status(m); });
+        await rescoreAndSelect(true, { forceAnalyzerId: 'general' });
+      }
+    } else {
+      state.visual = await analyzeVisual((p, m) => { prog.value = p * 0.75; status(m); });
+      try {
+        state.audio = await analyzeAudio((p, m) => { prog.value = 0.75 + p * 0.25; status(m); });
+        status('分析完成（畫面＋音訊）。');
+      } catch (e) {
+        state.audio = [];
+        status(`分析完成（僅畫面）：${e.message}`);
+      }
+      await rescoreAndSelect(true);
     }
     prog.value = 1;
-    rescoreAndSelect(true);
   } catch (e) {
     status(e.message);
   } finally {
@@ -283,36 +355,81 @@ $('analyzeBtn').addEventListener('click', async () => {
 $('cancelAnalyzeBtn').addEventListener('click', () => { state.cancelAnalysis = true; });
 
 // ---------- scoring & selection ----------
-function rescoreAndSelect(regenScript = false) {
-  if (!state.visual.length && !state.audio.length) return;
+async function rescoreAndSelect(regenScript = false, opts = {}) {
+  const analyzerId = opts.forceAnalyzerId || $('presetSel').value;
+  const isDance = analyzerId === 'dance';
+  if (!isDance && !state.visual.length && !state.audio.length) return;
+  if (isDance && !state.poseSamples && !opts.allowPoseSampling) {
+    // Never download the pose model just because the preset was selected;
+    // only an explicit analysis run may do that.
+    $('analyzeStatus').textContent = '跳舞鎖定：按「開始本地分析」載入姿態模型並追蹤舞者（首次需連網下載數 MB）。';
+    return;
+  }
   const sem = semanticScores(state.sourceCues, $('intent').value, state.duration);
   state.semantic = sem.scores; state.cueScores = sem.cueScores;
   const target = clamp(+$('targetSec').value || 60, 5, 1800);
   const minLen = +$('minLen').value || 4, maxLen = +$('maxLen').value || 25;
-  const analyzer = getAnalyzer($('presetSel').value) || getAnalyzer('general');
-  const result = analyzer.analyze({
+  const analyzer = getAnalyzer(analyzerId) || getAnalyzer('general');
+  const result = await analyzer.analyze({
     visual: state.visual, audio: state.audio, semantic: state.semantic,
     duration: state.duration, target, minLen, maxLen, intent: $('intent').value,
+    // Extended ctx (backward-compatible): async analyzers may sample the
+    // video themselves. Pose samples are cached so target/strategy/smoothing
+    // changes re-score instantly without re-running detection.
+    video,
+    options: {
+      lockStrategy: $('lockStrategy')?.value || 'largest',
+      smoothing: (+($('followSmooth')?.value ?? 60)) / 100,
+      canvasAspect: canvasAspect(), videoAspect: videoAspect(),
+    },
+    samplePoseTrack: async ({ onProgress, isCancelled } = {}) => {
+      if (!state.poseSamples) {
+        state.poseSamples = await samplePoseTrack(video, state.duration, {
+          onProgress: onProgress || opts.onProgress,
+          isCancelled: isCancelled || (() => state.cancelAnalysis),
+        });
+      }
+      return state.poseSamples;
+    },
+    onProgress: opts.onProgress,
+    isCancelled: () => state.cancelAnalysis,
   });
   state.scores = result.scores; state.rallies = result.rallies || [];
   state.segments = result.segments;
-  if (result.note) $('analyzeStatus').textContent += ' ' + result.note;
+  state.followTrack = result.track?.length ? result.track : null;
+  if (state.followTrack) $('followLock').checked = true;
+  if (result.note) {
+    $('analyzeStatus').textContent = isDance
+      ? result.note : $('analyzeStatus').textContent + ' ' + result.note;
+  }
   state.segments.forEach((seg) => { seg.caption = defaultCaption(seg); });
   state.cuesManual = false;
   renderSegments(); drawTimeline(); refreshCuesFromSource();
   if (regenScript) regenScriptText();
 }
+function syncDanceOptions() {
+  $('danceOptions').hidden = $('presetSel').value !== 'dance';
+}
 document.querySelectorAll('.preset').forEach((b) => b.addEventListener('click', () => {
-  $('targetSec').value = b.dataset.target; rescoreAndSelect(true);
+  $('targetSec').value = b.dataset.target; rescoreAndSelect(true).catch(() => {});
 }));
-['targetSec','minLen','maxLen','presetSel'].forEach((id) =>
-  $(id).addEventListener('change', () => rescoreAndSelect(true)));
-$('intent').addEventListener('change', () => rescoreAndSelect(true));
+['targetSec','minLen','maxLen'].forEach((id) =>
+  $(id).addEventListener('change', () => rescoreAndSelect(true).catch(() => {})));
+$('presetSel').addEventListener('change', () => {
+  syncDanceOptions();
+  rescoreAndSelect(true).catch((e) => { $('analyzeStatus').textContent = e.message; });
+});
+['lockStrategy','followSmooth'].forEach((id) =>
+  $(id).addEventListener('change', () => rescoreAndSelect(true).catch(() => {})));
+$('followSmooth').addEventListener('input', syncLabels);
+$('intent').addEventListener('change', () => rescoreAndSelect(true).catch(() => {}));
+syncDanceOptions();
 
 function defaultCaption(seg) {
   const cue = state.sourceCues.find((c) => c.end > seg.start && c.start < seg.end);
   if (cue) return cue.text;
   if ($('presetSel').value === 'sports') return describeSportsSegment(seg, normalize(state.audio));
+  if ($('presetSel').value === 'dance') return describeDanceSegment(seg);
   const intent = $('intent').value.trim();
   return intent ? `${intent}｜${formatTime(seg.start)}–${formatTime(seg.end)}`
     : `片段 ${formatTime(seg.start)}–${formatTime(seg.end)}`;
@@ -324,7 +441,8 @@ function renderSegments() {
   state.segments.forEach((seg, i) => {
     const div = document.createElement('div'); div.className = 'seg';
     const desc = $('presetSel').value === 'sports'
-      ? describeSportsSegment(seg, normalize(state.audio)) : '';
+      ? describeSportsSegment(seg, normalize(state.audio))
+      : $('presetSel').value === 'dance' ? describeDanceSegment(seg) : '';
     div.innerHTML = `
       <label class="check"><input type="checkbox" ${seg.include ? 'checked' : ''}> #${i + 1}</label>
       <span>${formatTime(seg.start)}–${formatTime(seg.end)}</span>
@@ -391,7 +509,7 @@ $('transcriptInput').addEventListener('change', async (e) => {
   state.sourceCues = parseTranscript(await file.text(), file.name);
   $('transcriptInfo').textContent = `已匯入 ${state.sourceCues.length} 條字幕（${file.name}）。` +
     (/\.txt$/i.test(file.name) ? ' TXT 無時間軸，已用每行 4 秒合成。' : '');
-  if (state.scores.length) rescoreAndSelect(true); else refreshCuesFromSource();
+  if (state.scores.length) rescoreAndSelect(true).catch(() => {}); else refreshCuesFromSource();
 });
 function refreshCuesFromSource() {
   if (state.sourceCues.length && includedSegments().length) {
@@ -929,6 +1047,7 @@ $('travelBuildBtn').addEventListener('click', async () => {
       }
     }
     state.segments = segments;
+    state.followTrack = null; // travel segments span files; a dance track would be wrong here
     state.sourceCues = []; state.cuesManual = false;
     renderSegments(); refreshCuesFromSource(); regenScriptText();
     $('exportBtn').disabled = false;
